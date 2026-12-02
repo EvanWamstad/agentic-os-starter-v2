@@ -46,3 +46,13 @@ test('browser credential bootstrap rejects hostile origin, forged host, cross-si
   assert.equal(allowsAuthBootstrap(new Request(url,{method:'POST',headers:{origin:`http://127.0.0.1:${port}`}}),port),false);
  }
 });
+
+test('Tailscale Serve: Cap https Origin matches MagicDNS Host even when Next still sees http',()=>{
+ const host='mac-mini.tailb0a4f9.ts.net';
+ const url=`http://${host}:3217/bridge-auth`;
+ const allowed=headers=>allowsAuthBootstrap(new Request(url,{headers}),3217);
+ assert.equal(allowed({origin:`https://${host}`,'sec-fetch-site':'same-origin',host}),true);
+ assert.equal(allowed({origin:`https://${host}`,host}),true);
+ assert.equal(allowed({origin:`https://evil.example`,host}),false);
+});
+

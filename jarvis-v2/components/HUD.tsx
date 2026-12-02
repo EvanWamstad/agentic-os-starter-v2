@@ -743,7 +743,7 @@ const HomeChatDock = memo(function HomeChatDock({
       return;
     }
     if (insecureHud) {
-      setMicHint("Mic needs HTTPS on this phone link. Type and Send still work.");
+      setMicHint("Mic needs HTTPS so this iPhone can use its mic. Type and Send still work.");
       return;
     }
     const ok = await onEnsureClaude();
