@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="42%" r="78%">
+      <stop offset="0" stop-color="#2a2e35"/>
+      <stop offset=".55" stop-color="#14171c"/>
+      <stop offset="1" stop-color="#070809"/>
+    </radialGradient>
+    <radialGradient id="core" cx="50%" cy="48%" r="50%">
+      <stop offset="0" stop-color="#ff6b6b"/>
+      <stop offset=".35" stop-color="#e11d2e"/>
+      <stop offset=".7" stop-color="#8b0a18"/>
+      <stop offset="1" stop-color="#3a050c"/>
+    </radialGradient>
+    <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0" stop-color="#ff2a3a" stop-opacity=".55"/>
+      <stop offset=".55" stop-color="#c41e3a" stop-opacity=".18"/>
+      <stop offset="1" stop-color="#c41e3a" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="plate" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5a616c"/>
+      <stop offset=".45" stop-color="#2c3138"/>
+      <stop offset="1" stop-color="#12151a"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8a919c"/>
+      <stop offset=".5" stop-color="#3a4048"/>
+      <stop offset="1" stop-color="#1a1e24"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed gunmetal field -->
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+
+  <!-- Soft crimson atmosphere -->
+  <circle cx="512" cy="512" r="420" fill="url(#glow)"/>
+
+  <!-- Outer armor ring -->
+  <circle cx="512" cy="512" r="390" fill="none" stroke="url(#rim)" stroke-width="28"/>
+  <circle cx="512" cy="512" r="390" fill="none" stroke="#c41e3a" stroke-opacity=".35" stroke-width="3"/>
+
+  <!-- Hex / plate facets -->
+  <g fill="url(#plate)" stroke="#0a0c10" stroke-width="4">
+    <path d="M512 170 L700 260 L700 420 L512 340 Z" opacity=".92"/>
+    <path d="M512 170 L324 260 L324 420 L512 340 Z" opacity=".85"/>
+    <path d="M700 420 L790 512 L700 604 L512 512 Z" opacity=".9"/>
+    <path d="M324 420 L234 512 L324 604 L512 512 Z" opacity=".88"/>
+    <path d="M700 604 L700 764 L512 854 L512 684 Z" opacity=".86"/>
+    <path d="M324 604 L324 764 L512 854 L512 684 Z" opacity=".8"/>
+  </g>
+
+  <!-- Seam glow (Ultron panel lines) -->
+  <g fill="none" stroke="#c41e3a" stroke-opacity=".55" stroke-width="3">
+    <path d="M512 200 L512 824"/>
+    <path d="M280 360 L744 360"/>
+    <path d="M280 664 L744 664"/>
+    <path d="M340 280 L684 744"/>
+    <path d="M684 280 L340 744"/>
+  </g>
+
+  <!-- Mid aperture ring -->
+  <circle cx="512" cy="512" r="210" fill="#101318" stroke="url(#rim)" stroke-width="18"/>
+  <circle cx="512" cy="512" r="210" fill="none" stroke="#e11d2e" stroke-opacity=".45" stroke-width="4"/>
+  <circle cx="512" cy="512" r="168" fill="none" stroke="#6a717c" stroke-width="8"/>
+
+  <!-- Cold red reactor core -->
+  <circle cx="512" cy="512" r="128" fill="url(#core)"/>
+  <circle cx="512" cy="500" r="54" fill="#ff8a8a" opacity=".85"/>
+  <circle cx="500" cy="488" r="22" fill="#ffe0e0" opacity=".9"/>
+
+  <!-- Inner iris notch (reads as hostile eye at small size) -->
+  <path d="M512 404 L548 512 L512 620 L476 512 Z" fill="#1a0508" opacity=".55"/>
+</svg>

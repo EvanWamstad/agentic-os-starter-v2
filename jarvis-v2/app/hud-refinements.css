@@ -599,10 +599,12 @@ body:has(.v2-stage.ultron[data-area="home"]) {
     margin: 0;
   }
   .v2-stage[data-area="home"] .hud-top .west-logo {
-    width: 20px;
-    height: 20px;
-    border-radius: 5px;
+    width: 36px;
+    height: 36px;
+    border-radius: 8px;
     display: block;
+    opacity: 1;
+    visibility: visible;
   }
   .v2-stage[data-area="home"] .hud-top .wordmark-text,
   .v2-stage[data-area="home"] .hud-top .status-line {
