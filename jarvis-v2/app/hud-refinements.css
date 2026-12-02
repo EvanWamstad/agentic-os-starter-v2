@@ -502,15 +502,22 @@ body:has(.v2-stage.ultron[data-area="home"]) {
   /* Soft reconnect sits in flow under topbar, not over orb */
   .soft-reconnect { flex:none; margin:4px 0 0; }
   .v2-stage[data-area="home"] .orb-drag-shell.is-home {
-    /* Clear of topbar + chat dock + tabbar — no overlap */
-    width:min(54vw, 32dvh, 240px);
-    height:min(54vw, 32dvh, 240px);
-    aspect-ratio:1 / 1;
-    border-radius:50%;
-    overflow:hidden;
-    /* Overlay topbar no longer steals a band — orb can sit higher */
-    top: max(28%, calc(var(--west-safe-top) + 36px));
+    /* Hero orb — center in the open field above chat/tabs. Use % top +
+       explicit transform so a bad max()/safe-area calc cannot pin top:0
+       and yank the sphere above the island (Cap always-on Mini path). */
+    left: 50%;
+    top: 38%;
     bottom: auto;
+    right: auto;
+    width: min(62vw, 38dvh, 280px);
+    height: min(62vw, 38dvh, 280px);
+    aspect-ratio: 1 / 1;
+    border-radius: 50%;
+    overflow: hidden;
+    transform: translate(
+      calc(-50% + var(--orb-x, 0px)),
+      calc(-50% + var(--orb-y, 0px))
+    );
   }
   /* Home: hard no-scroll — orb + chat + tabs only */
   .v2-stage[data-area="home"] .hud {
@@ -956,6 +963,7 @@ body:has(.v2-stage.ultron[data-area="home"]) {
 .home-chat-line input {
   flex: 1;
   min-width: 0;
+  min-height: 44px;
   border: 0;
   background: transparent;
   color: #f2f2f7;
@@ -967,8 +975,8 @@ body:has(.v2-stage.ultron[data-area="home"]) {
 .home-chat-send {
   border: 0;
   border-radius: 999px;
-  padding: 9px 15px;
-  min-height: 36px;
+  padding: 10px 16px;
+  min-height: 44px;
   background: #ff453a;
   color: #fff;
   font: 600 15px/1 var(--font-text);
@@ -978,8 +986,8 @@ body:has(.v2-stage.ultron[data-area="home"]) {
 }
 .home-chat-send:disabled { opacity: 0.35; cursor: default; background: #3a3a3c; color: #8e8e93; }
 .home-mic-fab {
-  width: 36px;
-  height: 36px;
+  width: 44px;
+  height: 44px;
   border-radius: 50%;
   border: 0;
   display: grid;
