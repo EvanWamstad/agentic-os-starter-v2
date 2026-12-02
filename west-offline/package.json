@@ -1,0 +1,15 @@
+{
+  "name": "west-offline",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Parallel offline west shell + Mini Ollama MCP bridge (does not replace Cap TestFlight).",
+  "scripts": {
+    "start": "node server.mjs",
+    "mcp": "node mcp/ollama-mcp.mjs",
+    "smoke": "node scripts/smoke.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

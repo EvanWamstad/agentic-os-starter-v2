@@ -1,0 +1,22 @@
+{
+  "mode": "offline",
+  "today": [
+    { "id": "1", "text": "Keep Cap TestFlight path alive (HTTPS / mic)", "done": false },
+    { "id": "2", "text": "Use offline west shell when Tailscale is down", "done": false },
+    { "id": "3", "text": "Call Mini Ollama MCP only for local-model turns", "done": false }
+  ],
+  "health": {
+    "glucose": null,
+    "directionArrow": "",
+    "iob": null,
+    "eventualBG": null,
+    "whoopRecovery": null,
+    "whoopStrain": null,
+    "live": false,
+    "stale": true,
+    "source": "seed",
+    "pulledAt": null,
+    "risks": ["No last-good cache yet — open once while Mini HUD is live"]
+  },
+  "note": "Bundled offline seed. Replaced at runtime by ~/.cache/west-hud/live-health-last.json when present."
+}

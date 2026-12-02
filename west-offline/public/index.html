@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0a0a0a" />
+    <title>west · offline</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="brand">
+        <div class="mark" aria-hidden="true"></div>
+        <div>
+          <h1>west</h1>
+          <p class="tag" id="mode">offline-first shell</p>
+        </div>
+        <span class="pill" id="bridge-pill">bridge…</span>
+      </header>
+
+      <section class="glance" id="glance">
+        <div class="bg" id="bg">—</div>
+        <div class="meta" id="health-meta">loading snapshot…</div>
+      </section>
+
+      <section class="says">
+        <h2>West Says</h2>
+        <p class="headline" id="headline">—</p>
+        <ul id="risks"></ul>
+        <ol id="next"></ol>
+        <p class="why" id="why"></p>
+      </section>
+
+      <section class="today">
+        <h2>Today</h2>
+        <ul id="today"></ul>
+      </section>
+
+      <section class="bridge">
+        <h2>Mini bridge · local models</h2>
+        <p class="hint">Shell stays up without Mini. Ollama is optional MCP/HTTP.</p>
+        <form id="ask">
+          <input id="msg" type="text" maxlength="400" placeholder="Ask local Ollama (Mini)…" autocomplete="off" />
+          <button type="submit">Ask</button>
+        </form>
+        <pre id="reply" hidden></pre>
+      </section>
+
+      <footer>
+        <code>~/agentic-os/west-offline</code>
+        · Cap TestFlight path untouched
+      </footer>
+    </main>
+    <script src="/app.js" type="module"></script>
+  </body>
+</html>
