@@ -40,6 +40,14 @@ function delay(ms:number,signal:AbortSignal){
 }
 const inBrowser=()=>typeof window!=='undefined'&&typeof document!=='undefined';
 const runtimeOK=()=>typeof RTCPeerConnection!=='undefined'&&Boolean(globalThis.navigator?.mediaDevices?.getUserMedia);
+/** Soften bridge/key copy for the phone Home dock — keep the next step, drop CLI jargon when we can. */
+function phoneLiveReason(reason:string){
+ const text=reason.trim();if(!text)return null;
+ if(/openai-key|set up Live voice|current consent/i.test(text))return 'Live needs an OpenAI key on the Mac mini — run node aos.mjs openai-key.';
+ if(/Bridge authentication/i.test(text))return 'Bridge auth failed. Force-quit west and reopen on Tailscale.';
+ if(/V2 bridge unavailable|ECONNREFUSED|Failed to fetch|NetworkError|Load failed/i.test(text))return 'Cannot reach Live on the Mac mini. Check Tailscale and :3217.';
+ return text;
+}
 
 export class LiveSession {
  private snapshot:LiveSnapshot=initialLive;
@@ -99,12 +107,24 @@ export class LiveSession {
    const value=await liveJSON(this.options.fetch,'/voice/live/status',{headers:this.auth(call),signal:AbortSignal.timeout(5000)});
    if(this.disposed||this.call!==call)return;
    const capable=this.options.media||runtimeOK();
-   this.publish({occupied:!call&&value?.state==='in-progress'?String(value.message):null,
-    unavailable:!capable?'Live voice needs WebRTC and microphone access in this window.':value?.authorization?.ready===false?String(value.authorization.reason||'Live voice is unavailable.'):null,
+   const insecure=inBrowser()&&window.isSecureContext===false&&!/^(127\.0\.0\.1|localhost)$/i.test(window.location.hostname);
+   const authReason=value?.authorization?.ready===false?String(value.authorization.reason||'Live voice is unavailable.'):null;
+   // Prefer the next step Evan can take: key on mini first, then HTTPS for Cap mic.
+   const unavailable=authReason?phoneLiveReason(authReason)
+    :insecure?'Mic needs HTTPS on this phone link. Type and Send still work.'
+    :!capable?'Live voice needs WebRTC and microphone access in this window.'
+    :null;
+   this.publish({occupied:!call&&value?.state==='in-progress'?String(value.message):null,unavailable,
     ...(call&&typeof value?.cost?.usd==='number'?{cost:value.cost.usd}:{})});
    if(call?.secret&&['idle','in-progress'].includes(value?.state))this.lost(call,'The bridge ended this Live call.');
   }catch(error){
-   if(!this.disposed&&!this.call)this.publish({occupied:null,unavailable:'Live voice status is unavailable.'});
+   if(!this.disposed&&!this.call){
+    const insecure=inBrowser()&&window.isSecureContext===false&&!/^(127\.0\.0\.1|localhost)$/i.test(window.location.hostname);
+    const detail=error instanceof LiveHttpError?error.message:error instanceof Error?error.message:'';
+    this.publish({occupied:null,unavailable:insecure
+     ?'Mic needs HTTPS on this phone link. Type and Send still work.'
+     :phoneLiveReason(detail)||'Live voice status is unavailable. Check Tailscale and the Mac mini HUD.'});
+   }
   }finally{this.statusBusy=false}
  }
  private visible(){return this.options.visible?.()??(!inBrowser()||!document.hidden)}

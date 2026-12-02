@@ -1,10 +1,11 @@
 import type {VoiceTransport,VoiceMode,VoiceTrace} from './voice-session';
 import {ArtifactDelivery,type ArtifactOpener} from './artifact-delivery';
-export interface VoiceSurfaceInfo {version?:string;heartbeat?:(tick:()=>void)=>()=>void}
+import {newId} from './new-id';
+export interface VoiceSurfaceInfo {version?:string;heartbeat?:(tick:()=>void)=>()=>void;/** Browser bridge base; Tailscale HUD uses same-origin /api/v2. */bridgeBase?:string}
 const INITIAL_RECONNECT_MS=1000,MAX_RECONNECT_MS=30000,STALE_STREAM_MS=30000,COORDINATION_TIMEOUT_MS=5000;
 const canShowArtifact=()=>typeof document==='undefined'||!document.hidden&&(typeof document.hasFocus!=='function'||document.hasFocus());
 export class VoiceSurface {
- readonly id=crypto.randomUUID(); private stopHeartbeat:(()=>void)|null=null;private stream:EventSource|null=null;private busy=false;private presenceBusy=false;private disposed=false;private pendingAck:{id:string;client:string;ok:boolean}|null=null;private active:{id:string;started:boolean}|null=null;
+ readonly id=newId(); private stopHeartbeat:(()=>void)|null=null;private stream:EventSource|null=null;private busy=false;private presenceBusy=false;private disposed=false;private pendingAck:{id:string;client:string;ok:boolean}|null=null;private active:{id:string;started:boolean}|null=null;
  private reconnectAt:number|null=null;private reconnectDelay=INITIAL_RECONNECT_MS;private reconnectTimer:ReturnType<typeof setTimeout>|null=null;private reconnectGeneration=0;
  private lastStreamEventAt:number|null=null;private connectionWaiters=new Set<()=>void>();
  private refresh=()=>void this.tick();
@@ -57,7 +58,8 @@ export class VoiceSurface {
   if(this.disposed)return;
   const previous=this.stream;this.stream=null;this.lastStreamEventAt=null;previous?.close();
   try{
-   const stream=new EventSource(`http://127.0.0.1:3219/voice/events?client=${this.id}`);this.stream=stream;
+   const base=(this.info.bridgeBase||'http://127.0.0.1:3219').replace(/\/$/,'');
+   const stream=new EventSource(`${base}/voice/events?client=${this.id}`);this.stream=stream;
    const current=()=>!this.disposed&&this.stream===stream;
    stream.onopen=()=>{if(!current()||stream.readyState===2)return;this.lastStreamEventAt=Date.now();this.clearReconnect();this.reconnectDelay=INITIAL_RECONNECT_MS;for(const ready of this.connectionWaiters)ready();this.refresh()};
    stream.onerror=()=>{if(!current())return;if(stream.readyState===2)this.scheduleReconnect();this.event({type:'disconnected'})};

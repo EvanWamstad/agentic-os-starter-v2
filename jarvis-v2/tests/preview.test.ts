@@ -44,6 +44,9 @@ test("preview isolation, input validation, provider capture, and completion", as
     assert.equal(preview.sameOrigin(new Request("http://127.0.0.1:3217/api/queue", { headers: { origin: "http://127.0.0.1:3217" }})), true);
     assert.equal(preview.sameOrigin(new Request("http://localhost:3217/api/settings", { headers: { host: "127.0.0.1:3217", origin: "http://127.0.0.1:3217" }})), true);
     assert.equal(preview.sameOrigin(new Request("http://localhost:3217/api/settings", { headers: { host: "evil.example:3217", origin: "http://evil.example:3217" }})), false);
+    assert.equal(preview.sameOrigin(new Request("http://100.95.37.13:3217/api/queue", { headers: { host: "100.95.37.13:3217", origin: "http://100.95.37.13:3217", "sec-fetch-site": "same-origin" }})), true);
+    assert.equal(preview.sameOrigin(new Request("http://100.95.37.13:3217/api/queue", { headers: { host: "100.95.37.13:3217", origin: "capacitor://localhost", "sec-fetch-site": "same-origin" }})), true);
+    assert.equal(preview.sameOrigin(new Request("http://10.0.0.5:3217/api/queue", { headers: { host: "10.0.0.5:3217", origin: "http://10.0.0.5:3217", "sec-fetch-site": "same-origin" }})), false);
     assert.equal(preview.previewState().runner?.alive, false);
   } finally {
     process.chdir(original);

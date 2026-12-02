@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import type { VaultState, RunEntry, Metric } from "./vault";
+import { allowedServiceHost } from "../../obsidian-v2/shared/auth-origin.mjs";
 
 export type Provider = "claude" | "codex";
 export type PreviewState = VaultState & { preview: { provider: Provider; execution: "disconnected"; simulated: true } };
@@ -85,8 +86,10 @@ export function sameOrigin(request: Request) {
   const site = request.headers.get("sec-fetch-site");
   const url = new URL(request.url);
   // Next may normalize request.url to localhost even for a 127.0.0.1 Host.
-  // Accept only our loopback server, and compare Origin to the actual Host.
+  // Accept loopback, plus Tailscale CGNAT/MagicDNS for the iPhone shell.
   const host = request.headers.get("host") || url.host;
-  if (!/^(127\.0\.0\.1|localhost):3217$/.test(host)) return false;
-  return (origin === `${url.protocol}//${host}` || !origin && site === 'same-origin') && site !== "cross-site";
+  if (!allowedServiceHost(host, 3217)) return false;
+  const httpOrigin = `${url.protocol}//${host}`;
+  const capacitorOrigin = !!(origin && (/^capacitor:\/\/localhost$/i.test(origin) || /^ionic:\/\/localhost$/i.test(origin)));
+  return (origin === httpOrigin || capacitorOrigin || !origin && site === 'same-origin') && site !== "cross-site";
 }

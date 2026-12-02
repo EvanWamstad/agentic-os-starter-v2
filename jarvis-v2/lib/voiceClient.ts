@@ -5,10 +5,14 @@ import {liveBridgeFetch} from '../../obsidian-v2/shared/live-surface';
 import {localTaskSpeech} from '../../obsidian-v2/shared/task-activity';
 import {getWorkSelection,openWork,workFeed,syncWorkReply} from './work';
 import {authorizeBridge} from './bridge-auth';
+import {browserBridgeBase} from './bridgeBase';
 import type {ArtifactOpener} from '../../obsidian-v2/shared/artifact-delivery';
 import {createVoicePrefsStore,VOICE_SAMPLE} from '../../obsidian-v2/shared/voice-prefs';
+const bridgeBase=()=>browserBridgeBase();
+/** Per-call base so SSR / first import does not freeze loopback while West is on Tailscale. */
+const transport=(path:Parameters<ReturnType<typeof browserVoiceTransport>>[0],options?:Parameters<ReturnType<typeof browserVoiceTransport>>[1])=>browserVoiceTransport(bridgeBase(),authorizeBridge)(path,options);
 // How voice sounds in this vault (spoken replies on or off, voice, speed), shared with the Obsidian plugin.
-export const voicePrefs=createVoicePrefsStore(browserVoiceTransport(undefined,authorizeBridge));
+export const voicePrefs=createVoicePrefsStore(transport);
 let stopPrefs:()=>void=()=>{};
 let session:VoiceSession|null=null;
 let live:LiveSession|null=null;
@@ -18,7 +22,10 @@ let panels:(items:string[])=>void=()=>{},deliverable:(path:string,label:string,l
 const noArtifactViewer:ArtifactOpener=async()=>{throw new Error('The dashboard file viewer is unavailable.')};
 let artifact:ArtifactOpener=noArtifactViewer;
 function get(){
- if(!session){const transport=browserVoiceTransport(undefined,authorizeBridge);session=new VoiceSession(transport,getWorkSelection,'web');
+ if(!session){
+ // Getter so Cap/Tailscale never freezes loopback :3219 from an early resolve.
+ const surfaceInfo={get bridgeBase(){return bridgeBase()}};
+ session=new VoiceSession(transport,getWorkSelection,'web',surfaceInfo);
  session.onState=v=>{listening(v==='listening');speaking(v==='speaking');mode(v)};
  session.onMessage=(text,error)=>log(error?'err':'sys',text);
  session.onReveal=r=>reveal(r);
@@ -37,7 +44,7 @@ function get(){
   else if(a.op==='web'||a.op==='repo')reveal({kind:'link',target:a.op==='repo'?`https://github.com/${a.slug}`:a.url,label:a.op==='repo'?a.slug:a.label,at:0});
   else log('sys','That workspace action is available in Obsidian.');
  };session.onReply=showReply;session.connect();
- const call=live=new LiveSession({scope:'web',fetch:liveBridgeFetch('web',authorizeBridge),getSelection:getWorkSelection});
+ const call=live=new LiveSession({scope:'web',fetch:(path,options)=>liveBridgeFetch('web',authorizeBridge,bridgeBase())(path,options),getSelection:getWorkSelection});
  call.onError=message=>log('err',message);
  call.onEffect=r=>{showReply(r,true);for(const item of r.reveals||[])reveal(item,item.kind==='doc');if(r.reply)log('sys',r.reply)};
  call.onArtifact=(item,signal)=>artifact(item,signal);

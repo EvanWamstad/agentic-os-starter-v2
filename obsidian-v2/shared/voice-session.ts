@@ -4,6 +4,7 @@ import {VoiceSurface,type VoiceSurfaceInfo} from './voice-surface';
 import {authorizedBridgeFetch,type BridgeAuthorization} from './bridge-auth';
 import type {ObsidianAction} from "./voice-actions";
 import type {ArtifactOpener} from './artifact-delivery';
+import {newId} from './new-id';
 export interface VoiceReveal {kind:"doc"|"link";target:string;label:string;at:number}
 export type VoiceMode = 'idle'|'listening'|'working'|'speaking'|'error';
 export type VoiceCancelReason='cancelled'|'owner-change'|'connection-lost'|'provider-change';
@@ -48,7 +49,7 @@ export class VoiceSession {
    if(e.client!==this.surface?.id)return;
    if(e.type==='artifact-error'){this.onMessage(e.message||'The file could not be opened.',true);return}
    if(e.type==='capture-request'){if(!this.destroyed&&this.preparingCapture===null&&this.mode!=='listening')void this.start();return}
-   if(e.type==='wake'){this.primeAudio();this.cancel();this.remoteCapture=true;this.beginTrace(crypto.randomUUID(),'remote-start');this.set('listening');this.onMessage('Listening…')}
+   if(e.type==='wake'){this.primeAudio();this.cancel();this.remoteCapture=true;this.beginTrace(newId(),'remote-start');this.set('listening');this.onMessage('Listening…')}
    else if(e.type==='transcript'&&this.remoteCapture){this.remoteCapture=false;const text=String(e.text||'').trim();if(!text)this.mark('remote-empty');if(!text||/^(stop|never ?mind|cancel|no)[.!]?$/i.test(text))this.cancel();else void this.sendText(text)}
    else if((e.type==='wake_timeout'||e.type==='wake_error')&&this.remoteCapture){this.mark(e.type==='wake_timeout'?'remote-timeout':'error');this.cancel();if(e.type==='wake_error'){this.onMessage('Voice capture failed. Try again.',true);this.set('error')}else this.onMessage('')}
   },this.surfaceInfo,()=>this.kind!=='web'||this.context?.state==='running',()=>this.getTimingTrace(),async(artifact,signal)=>{if(this.destroyed||signal?.aborted)throw new Error('Opening was cancelled.');if(!this.onArtifact)throw new Error('The file is saved, but this window cannot display it.');await this.onArtifact(artifact,signal)});
@@ -108,11 +109,16 @@ export class VoiceSession {
  async toggle(){if(this.mode==='listening')return this.finish();if(this.mode==='working'){this.cancel();this.onMessage('Request cancelled. Tasks already queued keep running.');return;}return this.start()}
  async start(){
   this.primeAudio();
-  this.cancel();if(this.destroyed)return;const token=this.generation;this.preparingCapture=token;this.beginTrace(crypto.randomUUID(),'capture-start');this.set('working');this.onMessage('Preparing voice…');
+  this.cancel();if(this.destroyed)return;const token=this.generation;this.preparingCapture=token;this.beginTrace(newId(),'capture-start');this.set('working');this.onMessage('Preparing voice…');
   try{
    await this.surface?.focus();if(token!==this.generation)return;this.mark('ownership-ready');const chosen=await this.getSelection();if(token!==this.generation)return;this.mark('selection-ready');const health=await this.checked('/voice/health');
    if(token!==this.generation)return;if(!health.json?.ok)throw new Error('Local speech is offline. Start the V2 speech service.');
-   if(!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==='undefined')throw new Error('Microphone recording is unavailable in this window. Open V2 in a browser or Obsidian with microphone support.');
+   if(!navigator.mediaDevices?.getUserMedia||typeof MediaRecorder==='undefined'){
+    const insecure=typeof window!=='undefined'&&window.isSecureContext===false;
+    throw new Error(insecure
+     ?'Microphone needs a secure context (HTTPS or localhost). West over plain Tailscale HTTP cannot use the mic in the WebView — type your request and tap Send, or switch the shell to an HTTPS HUD URL.'
+     :'Microphone recording is unavailable in this window. Open V2 in a browser or Obsidian with microphone support.');
+   }
    const stream=await navigator.mediaDevices.getUserMedia(VOICE_MIC_CONSTRAINTS);
    if(token!==this.generation){stream.getTracks().forEach(t=>t.stop());return}
    this.stream=stream;this.chosen={...chosen};this.id=this.trace!.requestId;
@@ -148,7 +154,7 @@ export class VoiceSession {
   try{if(blob.size<1000)throw new Error('Recording was too short. Try speaking for a little longer.');await this.dispatch('/voice/audio',await blob.arrayBuffer(),chosen,token,blob.type)}
   catch(e){this.fail(e,token)}
  }
- async sendText(transcript:string,liveSurface?:Record<string,string>){if(!liveSurface)this.primeAudio();this.cancel();const token=this.generation;this.id=crypto.randomUUID();this.beginTrace(this.id,'accepted');this.set('working',false);this.beginRequestFeedback(token);try{if(!liveSurface)await this.surface?.focus();if(token!==this.generation)return;this.mark('ownership-ready');const chosen=await this.getSelection();if(token!==this.generation)return;this.mark('selection-ready');await this.dispatch('/voice/text',JSON.stringify({transcript}),chosen,token,'application/json',liveSurface)}catch(e){this.fail(e,token,!liveSurface)}}
+ async sendText(transcript:string,liveSurface?:Record<string,string>){if(!liveSurface)this.primeAudio();this.cancel();const token=this.generation;this.id=newId();this.beginTrace(this.id,'accepted');this.set('working',false);this.beginRequestFeedback(token);try{if(!liveSurface)await this.surface?.focus();if(token!==this.generation)return;this.mark('ownership-ready');const chosen=await this.getSelection();if(token!==this.generation)return;this.mark('selection-ready');await this.dispatch('/voice/text',JSON.stringify({transcript}),chosen,token,'application/json',liveSurface)}catch(e){this.fail(e,token,!liveSurface)}}
  private async dispatch(path:string,body:string|ArrayBuffer,chosen:VoiceSelection,token:number,mime:string,liveSurface?:Record<string,string>){
   if(token!==this.generation)return;this.request=new AbortController();this.mark('request-start');
   const r=await this.checked(path,{method:'POST',body,headers:{'Content-Type':mime,'X-V2-Request':this.id!,'X-V2-Selection':JSON.stringify(chosen),...(this.surface?{'X-V2-Surface':this.surface.id}:{}),...(chosen.terminalMode?{'X-V2-Work':JSON.stringify({targetId:chosen.targetId||null})}:{}),...liveSurface},signal:this.request.signal});
@@ -174,7 +180,7 @@ export class VoiceSession {
    // Advance ownership before stopping the audio. Its completion/fallback can
    // no longer change the new listening turn, or replay a started announcement.
    captureToken=++this.generation;this.stopOutput();this.request?.abort();this.request=null;
-   this.id=crypto.randomUUID();this.beginTrace(this.id,'capture-start');this.set('listening',false);this.onMessage('Listening…');
+   this.id=newId();this.beginTrace(this.id,'capture-start');this.set('listening',false);this.onMessage('Listening…');
    selection=(async()=>{await this.surface?.focus();if(captureToken!==this.generation)throw new Error('Voice was interrupted');this.mark('ownership-ready');const chosen=await this.getSelection();if(captureToken!==this.generation)throw new Error('Voice was interrupted');this.mark('selection-ready');return chosen})();
    // Capture keeps the beginning while current conversation ownership resolves.
    void selection.catch(error=>{if(this.barge===capture&&captureToken===this.generation){this.barge=null;capture.close();this.fail(error,captureToken)}});
@@ -223,7 +229,7 @@ export class VoiceSession {
     let began=false;
     try{
      const ok=await new Promise<boolean>((resolve,reject)=>{
-      const audio=new Audio();audio.crossOrigin='anonymous';audio.preload='auto';audio.src=`http://127.0.0.1:3219/voice/speak?text=${encodeURIComponent(text)}`;this.media=audio;
+      const audio=new Audio();audio.crossOrigin='anonymous';audio.preload='auto';audio.src=`${(this.surfaceInfo?.bridgeBase||'http://127.0.0.1:3219').replace(/\/$/,'')}/voice/speak?text=${encodeURIComponent(text)}`;this.media=audio;
       // Configure CORS and the output graph before loading/starting media, as in V1.
       let outputReference:AnalyserNode|null=null;
       try{this.analyser??=this.context!.createAnalyser();this.analyser.fftSize=512;this.samples=new Uint8Array(512);this.mediaNode=this.context!.createMediaElementSource(audio);this.mediaNode.connect(this.analyser);this.analyser.disconnect();this.analyser.connect(this.context!.destination);outputReference=this.analyser}catch{}

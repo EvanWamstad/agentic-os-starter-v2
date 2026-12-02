@@ -2,7 +2,7 @@
 
 import {dashboardStore,publishProvider} from '@/lib/dashboard-store';
 import {SKILLS} from '../../obsidian-v2/shared/contract.mjs';
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import dynamic from "next/dynamic";
 import type { VaultState, Metric } from "@/lib/vault";
 import { voice, voicePrefs } from "@/lib/voiceClient";
@@ -25,13 +25,22 @@ import ArtifactOverlay from './ArtifactOverlay';
 import {ArtifactPresenter,validateArtifact,type ArtifactView} from '../lib/artifact-viewer';
 import type {ArtifactOpener} from '../../obsidian-v2/shared/artifact-delivery';
 import StarField from "./StarField";
+import UltronField from "./UltronField";
 import SkillBrowser from './SkillBrowser';
 import DashboardCustomizer from './DashboardCustomizer';
 import ProviderUsage from './ProviderUsage';
+import {useLiveHealth} from '@/lib/liveHealth';
+import {useWestFeeds} from '@/lib/useWestFeeds';
+import {useTodayPriorities} from '@/lib/useTodayPriorities';
+import type {TodayPriority} from '@/lib/todayPriorities';
+import type {FeedItem, BankRow} from '@/lib/westFeeds';
+import {fmtClock12, fmtHHMM12} from '@/lib/time12';
+import {useOrbDrag} from '@/lib/useOrbDrag';
 
 const GalaxyCore = dynamic(() => import("./GalaxyCore"), { ssr: false });
 const GraphCore = dynamic(() => import("./GraphCore"), { ssr: false });
 const AgentWorkDrawer = dynamic(() => import('./AgentWorkDrawer'), {ssr:false});
+const AgentChats = dynamic(() => import('./AgentChats'), { ssr: false });
 
 // ---------------------------------------------------------------------------
 // helpers
@@ -70,16 +79,19 @@ function findMetric(metrics: Metric[], source: string, metric: string): Metric |
 
 // relative age of an ISO timestamp; stale = older than two missed 6h pulls
 function fmtAge(ts: string | null): { label: string; stale: boolean } {
-  if (!ts) return { label: "—", stale: true };
+  if (!ts) return { label: "stale", stale: true };
   const ms = Date.now() - Date.parse(ts);
-  if (Number.isNaN(ms)) return { label: "—", stale: true };
+  if (Number.isNaN(ms)) return { label: "stale", stale: true };
   const stale = ms > 13 * 3600 * 1000;
   const m = Math.floor(ms / 60000);
-  if (m < 1) return { label: "now", stale };
-  if (m < 60) return { label: `${m}m`, stale };
-  const h = Math.floor(m / 60);
-  if (h < 48) return { label: `${h}h`, stale };
-  return { label: `${Math.floor(h / 24)}d`, stale };
+  let age = "now";
+  if (m >= 1 && m < 60) age = `${m}m`;
+  else if (m >= 60) {
+    const h = Math.floor(m / 60);
+    age = h < 48 ? `${h}h` : `${Math.floor(h / 24)}d`;
+  }
+  // Money (and any aged feed): keep the age, but say stale out loud when old.
+  return { label: stale && age !== "now" ? `stale · ${age}` : age, stale };
 }
 
 function fmtDur(s: number): string {
@@ -176,10 +188,7 @@ interface FeedLine {
 }
 
 function nowHHMMSS(): string {
-  const d = new Date();
-  return [d.getHours(), d.getMinutes(), d.getSeconds()]
-    .map((x) => String(x).padStart(2, "0"))
-    .join(":");
+  return fmtClock12(new Date(), true);
 }
 
 // spoken line for a finished run — short, no markdown, summary clamped.
@@ -206,6 +215,18 @@ function runAnnouncement(skill: string, status: string, summary: string, label?:
 // panels (memoized — only re-render when their slice of state changes)
 // ---------------------------------------------------------------------------
 
+// West life vitals first. Creator social metrics still render if present (Chase guidance, not law).
+const LIFE_DEFS: { source: string; metric: string; label: string; unit?: string; accent: string }[] = [
+  { source: "nightscout", metric: "glucose", label: "Glucose (Dexcom)", unit: "mg/dL", accent: "glucose" },
+  { source: "trio", metric: "iob", label: "IOB (Trio)", unit: "U", accent: "glucose" },
+  { source: "nightscout", metric: "tir_24h", label: "TIR 24h", unit: "%", accent: "recovery" },
+  { source: "whoop", metric: "recovery", label: "WHOOP Recovery", unit: "%", accent: "recovery" },
+  { source: "whoop", metric: "strain", label: "WHOOP Strain", unit: "", accent: "sleep" },
+  { source: "whoop", metric: "hrv", label: "WHOOP HRV", unit: "ms", accent: "sleep" },
+  { source: "whoop", metric: "sleep_perf", label: "WHOOP Sleep", unit: "%", accent: "sleep" },
+  { source: "school", metric: "days_to_next_exam", label: "Days to next exam", unit: "d", accent: "exam" },
+  { source: "canvas", metric: "due_today", label: "Canvas due today", unit: "", accent: "exam" },
+];
 const SOCIAL_DEFS: { source: string; metric: string; label: string }[] = [
   { source: "youtube", metric: "subscribers", label: "YT Subscribers" },
   { source: "instagram", metric: "followers", label: "Instagram" },
@@ -223,34 +244,86 @@ function VitalLabel({ m, label }: { m: Metric; label: string }) {
   );
 }
 
-const Vitals = memo(function Vitals({ state, hot, provider }: { state: VaultState; hot?: boolean; provider:'codex'|'claude' }) {
-  const metrics = state.metrics;
+function formatVital(value: number, unit?: string) {
+  if (unit === "$") return `$${fmtFull(Math.round(value))}`;
+  if (unit === "%") return `${Math.round(value)}%`;
+  if (unit === "d") return String(Math.round(value));
+  if (unit === "mg/dL" || unit === "ms") return String(Math.round(value));
+  if (unit === "U") return `${value.toFixed(2)} U`;
+  return fmt(value);
+}
+
+const Vitals = memo(function Vitals({ state, hot, provider, live }: { state: VaultState; hot?: boolean; provider:'codex'|'claude'; live?: ReturnType<typeof useLiveHealth> }) {
+  const metrics = [...state.metrics];
+  if (live?.live) {
+    const stamp = live.pulledAt || new Date().toISOString();
+    const upsert = (source: string, metric: string, value: number | null) => {
+      if (value == null) return;
+      const i = metrics.findIndex(m => m.source === source && m.metric === metric);
+      const point = { timestamp: stamp, value, status: "ok" };
+      if (i >= 0) {
+        const prev = metrics[i];
+        metrics[i] = { ...prev, value, status: "ok", timestamp: stamp, history: [...prev.history, point].slice(-18), delta: value - prev.value };
+      } else {
+        metrics.push({ source, metric, value, status: "ok", timestamp: stamp, history: [point], delta: null, deltaWeek: null });
+      }
+    };
+    upsert("nightscout", "glucose", live.glucose);
+    upsert("trio", "iob", live.iob);
+    upsert("whoop", "recovery", live.whoopRecovery);
+    upsert("whoop", "strain", live.whoopStrain);
+    upsert("whoop", "hrv", live.whoopHrv);
+    upsert("whoop", "sleep_perf", live.whoopSleep);
+  }
   const vidMetric = findMetric(metrics, "youtube", "latest_video_views");
   const v = state.latestVideo;
+  const life = LIFE_DEFS.map((def) => ({ def, m: findMetric(metrics, def.source, def.metric) })).filter((x) => x.m);
+  const social = SOCIAL_DEFS.map((def) => ({ def, m: findMetric(metrics, def.source, def.metric) })).filter((x) => x.m);
 
   const vidDays = v ? Math.max((Date.now() - Date.parse(v.published_at)) / 86_400_000, 0.25) : null;
   const vidPerDay = v && vidDays ? v.views / vidDays : null;
 
   return (
-    <section className={`block boot-stagger ${hot ? "voice-hot" : ""}`} style={{ animationDelay: "0.1s" }}>
-      <SectionTitle title="System Vitals" tick="VAULT DATA" />
-      {SOCIAL_DEFS.map((def) => {
-        const m = findMetric(metrics, def.source, def.metric);
-        if (!m) return null;
-        const dw = m.deltaWeek;
+    <section data-panel="vitals" className={`block boot-stagger ${hot ? "voice-hot" : ""}`} style={{ animationDelay: "0.1s" }}>
+      <SectionTitle title="Life Vitals" tick={live?.live ? "NIGHTSCOUT · WHOOP LIVE" : "CACHED · LIVE FEED OFFLINE"} />
+      {life.map(({ def, m }) => {
+        const metric = m!;
+        const dw = metric.delta;
+        const deltaCls = dw == null || dw === 0 ? "zero" : dw < 0 ? "neg" : "";
+        const age = fmtAge(metric.timestamp);
+        return (
+          <div className={`vital metric-${def.accent} ${age.stale ? "is-stale" : ""}`} key={`${def.source}:${def.metric}`}>
+            <VitalLabel m={metric} label={def.label} />
+            <span className="value">
+              {def.unit === "$" || def.unit === "%" || def.unit === "mg/dL" || def.unit === "d" || def.unit === "U"
+                ? formatVital(metric.value, def.unit)
+                : <CountUp value={metric.value} />}
+            </span>
+            <span className={`delta ${deltaCls}`}>
+              {dw == null ? "—" : dw === 0 ? "steady" : `${dw > 0 ? "▲" : "▼"} ${formatVital(Math.abs(dw), def.unit === "$" ? "$" : undefined)}`}
+            </span>
+            <div className="spark-row">
+              <Sparkline animated points={metric.history.map((h) => h.value)} />
+            </div>
+          </div>
+        );
+      })}
+      {!life.length && <p className="deck-hint">No life vitals yet — run west-vitals-to-metrics.py</p>}
+
+      {social.map(({ def, m }) => {
+        const metric = m!;
+        const dw = metric.deltaWeek;
         const deltaCls = !dw ? "zero" : dw < 0 ? "neg" : "";
-        const age = fmtAge(m.timestamp);
+        const age = fmtAge(metric.timestamp);
         return (
           <div className={`vital metric-${def.source} ${age.stale ? "is-stale" : ""}`} key={`${def.source}:${def.metric}`}>
-            <VitalLabel m={m} label={def.label} />
-            <span className="value">
-              <CountUp value={m.value} />
-            </span>
+            <VitalLabel m={metric} label={def.label} />
+            <span className="value"><CountUp value={metric.value} /></span>
             <span className={`delta ${deltaCls}`}>
               {dw === null ? "—" : dw === 0 ? "steady /wk" : `${dw > 0 ? "▲" : "▼"} ${fmt(Math.abs(dw))} /wk`}
             </span>
             <div className="spark-row">
-              <Sparkline animated points={m.history.map((h) => h.value)} />
+              <Sparkline animated points={metric.history.map((h) => h.value)} />
             </div>
           </div>
         );
@@ -259,9 +332,7 @@ const Vitals = memo(function Vitals({ state, hot, provider }: { state: VaultStat
       {v && vidMetric && (
         <div className={`vital metric-video ${fmtAge(vidMetric.timestamp).stale ? "is-stale" : ""}`}>
           <VitalLabel m={vidMetric} label="Latest Video" />
-          <span className="value">
-            <CountUp value={v.views} />
-          </span>
+          <span className="value"><CountUp value={v.views} /></span>
           <span className="delta">{vidPerDay !== null ? `≈${fmt(vidPerDay)} /day` : "—"}</span>
           <div className="spark-row">
             <Sparkline animated points={vidMetric.history.map((h) => h.value)} />
@@ -270,6 +341,568 @@ const Vitals = memo(function Vitals({ state, hot, provider }: { state: VaultStat
       )}
 
       <ProviderUsage provider={provider}/>
+    </section>
+  );
+});
+
+type GlanceMetric = { key: string; label: string; value: string; status: string; hot?: boolean };
+
+function homeGlanceMetrics(state: VaultState | null, live?: ReturnType<typeof useLiveHealth>): GlanceMetric[] {
+  const bgM = state ? findMetric(state.metrics, "nightscout", "glucose") : null;
+  const recM = state ? findMetric(state.metrics, "whoop", "recovery") : null;
+  const iobM = state ? findMetric(state.metrics, "trio", "iob") : null;
+  const bg = live?.glucose ?? bgM?.value ?? null;
+  const iob = live?.iob ?? iobM?.value ?? null;
+  const rec = live?.whoopRecovery ?? recM?.value ?? null;
+  const arrow = live?.directionArrow || "";
+  const out: GlanceMetric[] = [];
+  if (bg != null) {
+    const hot = !!(live?.live && (bg >= 180 || bg < 70));
+    const status = bg < 70 ? "LOW" : bg >= 180 ? "HIGH" : bg >= 140 ? "RISING ZONE" : "IN RANGE";
+    out.push({ key: "bg", label: "GLUCOSE", value: `${Math.round(bg)}${arrow}`, status, hot });
+  }
+  if (rec != null) {
+    const hot = rec < 34;
+    const status = rec < 34 ? "RED DAY" : rec < 67 ? "YELLOW" : "GREEN";
+    out.push({ key: "rec", label: "RECOVERY", value: `${Math.round(rec)}%`, status, hot });
+  }
+  if (iob != null) {
+    out.push({
+      key: "iob",
+      label: "IOB",
+      value: `${Number(iob).toFixed(2)}U`,
+      status: Math.abs(Number(iob)) >= 2.5 ? "HIGH IOB" : "ON BOARD",
+      hot: Math.abs(Number(iob)) >= 2.5,
+    });
+  }
+  return out;
+}
+
+/** WHOOP-like Home glance: one primary big number + secondary row. Subtle flash on real change. */
+const HomeGlance = memo(function HomeGlance({ state, live }: { state: VaultState | null; live?: ReturnType<typeof useLiveHealth> }) {
+  const prev = useRef<Record<string, string>>({});
+  const [flash, setFlash] = useState<Record<string, boolean>>({});
+  const metrics = homeGlanceMetrics(state, live);
+  // Primary = hottest life signal (low/high BG, then red recovery), else glucose, else recovery.
+  const primary =
+    metrics.find((m) => m.key === "bg" && m.hot) ||
+    metrics.find((m) => m.key === "rec" && m.hot) ||
+    metrics.find((m) => m.key === "bg") ||
+    metrics.find((m) => m.key === "rec") ||
+    metrics[0] ||
+    null;
+  const secondary = metrics.filter((m) => m.key !== primary?.key).slice(0, 2);
+  const signature = metrics.map((c) => `${c.key}:${c.value}`).join("|");
+  useEffect(() => {
+    const next: Record<string, boolean> = {};
+    let changed = false;
+    for (const c of metrics) {
+      if (prev.current[c.key] != null && prev.current[c.key] !== c.value) {
+        next[c.key] = true;
+        changed = true;
+      }
+      prev.current[c.key] = c.value;
+    }
+    if (!changed) return;
+    setFlash(next);
+    const t = setTimeout(() => setFlash({}), 700);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signature]);
+  if (!primary) return null;
+  return (
+    <div className={`home-glance ${live?.live && !live?.stale ? "is-live" : live?.stale ? "is-stale" : ""}`}>
+      <div className={`home-primary ${primary.hot ? "hot" : ""} ${flash[primary.key] ? "flash" : ""}`}>
+        <span className="home-primary-label">{primary.label}</span>
+        <span className="home-primary-value">{primary.value}</span>
+        <span className="home-primary-status">{primary.status}</span>
+      </div>
+      {!!secondary.length && (
+        <div className="home-secondary" aria-hidden="true">
+          {secondary.map((c) => (
+            <div key={c.key} className={`home-secondary-chip ${c.hot ? "hot" : ""} ${flash[c.key] ? "flash" : ""}`}>
+              <span className="orbital-label">{c.label}</span>
+              <span className="orbital-value">{c.value}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+});
+
+/** Honest freshness — “updated 12s ago”, not a fake spinner. */
+const LiveAge = memo(function LiveAge({
+  pulledAt,
+  live,
+  stale,
+}: {
+  pulledAt: string | null | undefined;
+  live?: boolean;
+  stale?: boolean;
+}) {
+  const [, bump] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => bump((n) => n + 1), 1000);
+    return () => clearInterval(id);
+  }, []);
+  const age = pullAgeLabel(pulledAt).replace(/^pulled /, "");
+  const tone = live && !stale ? "live" : stale ? "stale" : "off";
+  return (
+    <div className={`live-age tone-${tone}`} aria-live="polite">
+      <i className="live-age-dot" aria-hidden="true" />
+      <span>{age}{live && !stale ? "" : stale ? " · held" : ""}</span>
+    </div>
+  );
+});
+
+const SoftReconnect = memo(function SoftReconnect({
+  offline,
+  detail,
+  onRetry,
+}: {
+  offline: boolean;
+  detail?: string | null;
+  onRetry: () => void;
+}) {
+  if (!offline) return null;
+  return (
+    <div className="soft-reconnect" role="status">
+      <span>Connection soft — last numbers held{detail ? ` · ${detail}` : ""}</span>
+      <button type="button" onClick={onRetry}>Retry</button>
+    </div>
+  );
+});
+
+function urgencyClass(u: string) {
+  return u === "now" ? "urg-now" : u === "soon" ? "urg-soon" : u === "watch" ? "urg-watch" : "";
+}
+
+const WestSays = memo(function WestSays({ feeds }: { feeds: ReturnType<typeof useWestFeeds> }) {
+  const w = feeds.westSays;
+  const t = feeds.threat;
+  const sourceTick = w.source === "ollama+rules" ? `LOCAL · ${w.model || "ollama"}` : "RULES";
+  const detailBits = [...w.risks, ...w.next];
+  const hasDetail = detailBits.length > 0 || !!w.why || !!feeds.error;
+  return (
+    <section data-panel="west-says" className={`block boot-stagger west-says threat-${t.level}`} style={{ animationDelay: "0.08s" }}>
+      <SectionTitle title="West says" tick={t.label} />
+      <div className="threat-meter" aria-hidden="true"><i style={{ width: `${t.score}%` }} /></div>
+      <div className="west-headline">{w.headline}</div>
+      {hasDetail && (
+        <details className="west-says-more">
+          <summary>Why · next · {sourceTick}</summary>
+          {!!feeds.error && <p className="deck-hint">Feeds: {feeds.error}</p>}
+          <ul className="west-list risks">
+            {w.risks.map((r, i) => (
+              <li key={i} className="urg-now">{r}</li>
+            ))}
+          </ul>
+          <ul className="west-list next">
+            {w.next.map((n, i) => (
+              <li key={i} className="urg-soon">{n}</li>
+            ))}
+          </ul>
+          {!!w.why && <p className="west-why">{w.why}</p>}
+        </details>
+      )}
+    </section>
+  );
+});
+
+const BrainPanel = memo(function BrainPanel({ feeds }: { feeds: ReturnType<typeof useWestFeeds> }) {
+  const b = feeds.brain;
+  return (
+    <section data-panel="brain" className="block boot-stagger brain-panel" style={{ animationDelay: "0.09s" }}>
+      <SectionTitle title="Second brain" tick={b.updated ? `NOW · ${b.updated}` : "WEST VAULT"} />
+      <p className="brain-who">{b.who}</p>
+      {b.flag && <div className="feed-row urg-soon"><span className="feed-label">{b.flag}</span></div>}
+      <div className="score-grid">
+        {b.scores.map((s) => (
+          <div className="score-chip" key={s.course}>
+            <span>{s.course}</span>
+            <strong>{s.score}</strong>
+          </div>
+        ))}
+      </div>
+      {!b.scores.length && <p className="deck-hint">Open AI Context - Now for live grades</p>}
+    </section>
+  );
+});
+
+/** One-tap Ultron strikes — press → pending → ok/fail (real /api/queue). */
+const StrikeBar = memo(function StrikeBar({
+  state,
+  provider,
+  onQueued,
+}: {
+  state: VaultState | null;
+  provider: "codex" | "claude";
+  onQueued: (skill: string, ok: boolean, id?: string) => void;
+}) {
+  const [phase, setPhase] = useState<Record<string, "idle" | "pending" | "ok" | "fail">>({});
+  const [err, setErr] = useState("");
+  // First viewport: 3 strikes max. Rest of skills live under More.
+  const strikes = [
+    { id: "plan-today", label: "Plan Today" },
+    { id: "inbox-brief", label: "Inbox Brief" },
+    { id: "morning-intel", label: "Morning Intel" },
+  ];
+  const busy = Object.values(phase).some((p) => p === "pending");
+  const fire = async (skill: string) => {
+    if (busy) return;
+    setPhase((p) => ({ ...p, [skill]: "pending" }));
+    setErr("");
+    try {
+      const selection = { provider, model: provider === "codex" ? "astra" : "sonnet" };
+      const res = await fetch("/api/queue", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ skill, args: {}, selection }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(body.error || "Queue failed");
+      openWork();
+      onQueued(skill, true, body.id);
+      setPhase((p) => ({ ...p, [skill]: "ok" }));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Strike failed");
+      onQueued(skill, false);
+      setPhase((p) => ({ ...p, [skill]: "fail" }));
+    } finally {
+      setTimeout(() => setPhase((p) => ({ ...p, [skill]: "idle" })), 3500);
+    }
+  };
+  const labelFor = (id: string, label: string) => {
+    const p = phase[id] || "idle";
+    if (p === "pending") return "PENDING…";
+    if (p === "ok") return "QUEUED ✓";
+    if (p === "fail") return "FAILED";
+    return label;
+  };
+  return (
+    <section data-panel="strike" className="block boot-stagger strike-bar" style={{ animationDelay: "0.07s" }}>
+      <SectionTitle title="Strike" tick="BRIDGE · LIVE" />
+      <div className="strike-grid">
+        {strikes.map((s) => (
+          <button
+            key={s.id}
+            className={`strike-btn ${phase[s.id] === "pending" ? "fired" : ""} ${phase[s.id] === "ok" ? "ok" : ""} ${phase[s.id] === "fail" ? "fail" : ""}`}
+            disabled={busy}
+            onClick={() => void fire(s.id)}
+          >
+            {labelFor(s.id, s.label)}
+          </button>
+        ))}
+      </div>
+      {err && <p className="voice-message" role="alert">{err}</p>}
+      {!state && <p className="deck-hint">Vault warming — strikes still queue</p>}
+    </section>
+  );
+});
+
+function pullAgeLabel(iso: string | null | undefined): string {
+  if (!iso) return "pull —";
+  const ms = Date.now() - Date.parse(iso);
+  if (Number.isNaN(ms) || ms < 0) return "pull —";
+  const s = Math.floor(ms / 1000);
+  if (s < 5) return "pulled just now";
+  if (s < 60) return `pulled ${s}s ago`;
+  return `pulled ${Math.floor(s / 60)}m ago`;
+}
+
+const BanksPanel = memo(function BanksPanel({ rows }: { rows: BankRow[] }) {
+  // Phone relevance: money / card pressure before Codex usage wallpaper.
+  const moneyFirst = [...rows].sort((a, b) => {
+    const money = (id: string) => /check|card|due|wf|bank|min_/i.test(id) ? 0 : 1;
+    const ua = a.urgency === "now" ? 0 : a.urgency === "soon" ? 1 : 2;
+    const ub = b.urgency === "now" ? 0 : b.urgency === "soon" ? 1 : 2;
+    return money(a.id) - money(b.id) || ua - ub;
+  });
+  const liveCount = moneyFirst.filter((r) => !r.stale).length;
+  const tick = liveCount ? `LIVE · ${liveCount}` : "HONEST AGE";
+  return (
+    <section data-panel="banks" className="sheet-list boot-stagger" style={{ animationDelay: "0.12s" }}>
+      <SectionTitle title="Banks" tick={tick} />
+      {!moneyFirst.length && <p className="deck-hint">No money / usage banks yet</p>}
+      {moneyFirst.map((r) => (
+        <div className={`sheet-row ${urgencyClass(r.urgency)} ${r.stale ? "is-stale" : "is-live"} bank-${/codex|chatgpt|claude/i.test(r.id) ? "usage" : "money"}`} key={r.id}>
+          <span className="feed-label">{r.label}</span>
+          <span className="feed-value">{r.value}</span>
+          <span className="feed-meta">{r.age}</span>
+        </div>
+      ))}
+    </section>
+  );
+});
+
+/** Home-only: one critical money line (now/soon). Full banks live on Money tab. */
+const CriticalBankLine = memo(function CriticalBankLine({ rows }: { rows: BankRow[] }) {
+  const hit = rows
+    .filter((r) => !/codex|chatgpt|claude/i.test(r.id) && (r.urgency === "now" || r.urgency === "soon"))
+    .sort((a, b) => (a.urgency === "now" ? 0 : 1) - (b.urgency === "now" ? 0 : 1))[0];
+  if (!hit) return null;
+  return (
+    <div className={`critical-bank ${urgencyClass(hit.urgency)}`} data-panel="bank-critical" role="status">
+      <span className="critical-bank-label">{hit.label}</span>
+      <span className="critical-bank-value">{hit.value}</span>
+    </div>
+  );
+});
+
+type HudArea = "home" | "today" | "health" | "money" | "ai";
+const HUD_TABS: { id: HudArea; label: string }[] = [
+  { id: "home", label: "Home" },
+  { id: "today", label: "Today" },
+  { id: "health", label: "Health" },
+  { id: "money", label: "Money" },
+  { id: "ai", label: "AI" },
+];
+
+/** iOS-style bottom tab bar — short labels, Ultron crimson active. */
+const AreaTabs = memo(function AreaTabs({
+  area,
+  onChange,
+  todayCount,
+}: {
+  area: HudArea;
+  onChange: (next: HudArea) => void;
+  todayCount?: number;
+}) {
+  return (
+    <nav className="area-tabs area-tabs-bottom" aria-label="West areas" role="tablist">
+      {HUD_TABS.map((t) => (
+        <button
+          key={t.id}
+          role="tab"
+          type="button"
+          aria-selected={area === t.id}
+          className={`area-tab ${area === t.id ? "is-active" : ""}`}
+          onClick={() => onChange(t.id)}
+        >
+          <span className="area-tab-label">{t.label}</span>
+          {t.id === "today" && todayCount === 5 && (
+            <span className="area-tab-badge" aria-hidden="true">5</span>
+          )}
+        </button>
+      ))}
+    </nav>
+  );
+});
+
+/** Compact Home dock: Claude-driven chat line + mic FAB. Orb stays the hero. */
+const HomeChatDock = memo(function HomeChatDock({
+  mode,
+  voiceMode,
+  call,
+  message,
+  driverError,
+  ensuring,
+  onEnsureClaude,
+}: {
+  mode: CoreMode;
+  voiceMode: CoreMode;
+  call: LiveSnapshot;
+  message: string;
+  driverError: string;
+  ensuring: boolean;
+  onEnsureClaude: () => Promise<boolean>;
+}) {
+  const [text, setText] = useState("");
+  const [micHint, setMicHint] = useState("");
+  const [sound] = useState(() => voicePrefs.getSnapshot());
+  const useLive = sound.prefs.voiceMode === "live";
+  const textBlocked = !!call.occupied || call.state === "connecting" || ensuring;
+  const micBusy = voiceMode === "working" || ensuring;
+  const liveFeel = mode === "listening" || mode === "working" || mode === "speaking";
+  const insecureHud =
+    typeof window !== "undefined" &&
+    window.isSecureContext === false &&
+    !/^(127\.0\.0\.1|localhost)$/i.test(window.location.hostname);
+
+  const statusText =
+    micHint ||
+    call.unavailable ||
+    message ||
+    (voiceMode === "working" ? "west is thinking…" : liveFeel ? mode : "");
+  const statusIsHint = !!(micHint || call.unavailable || insecureHud);
+
+  const send = async () => {
+    const trimmed = text.trim();
+    if (!trimmed || textBlocked) return;
+    const ok = await onEnsureClaude();
+    if (!ok) return;
+    setText("");
+    setMicHint("");
+    void voice.sendText(trimmed);
+  };
+
+  const mic = async () => {
+    if (micBusy || !!call.occupied || (useLive && !!call.unavailable)) {
+      if (useLive && call.unavailable) setMicHint(call.unavailable);
+      return;
+    }
+    if (insecureHud) {
+      setMicHint("Mic needs HTTPS on this phone link. Type and Send still work.");
+      return;
+    }
+    const ok = await onEnsureClaude();
+    if (!ok) return;
+    try {
+      setMicHint("");
+      await voice.toggle();
+    } catch (e) {
+      setMicHint(e instanceof Error ? e.message : "Mic failed — type and Send instead.");
+    }
+  };
+
+  const micLabel = useLive
+    ? liveToggleLabel(call)
+    : voiceMode === "listening"
+      ? "Send recording"
+      : voiceMode === "working"
+        ? "…"
+        : voiceMode === "speaking"
+          ? "Stop"
+          : "Talk";
+
+  return (
+    <div className={`home-chat-dock ${liveFeel ? "is-live" : ""} ${insecureHud ? "mic-http" : ""}`} data-panel="home-chat">
+      {driverError && <p className="home-chat-error" role="alert">{driverError}</p>}
+      <form
+        className="home-chat-line"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void send();
+        }}
+      >
+        <input
+          aria-label="Message west"
+          placeholder="Message west…"
+          value={text}
+          maxLength={4000}
+          disabled={textBlocked}
+          onChange={(e) => setText(e.target.value)}
+        />
+        <button
+          type="submit"
+          className="home-chat-send"
+          disabled={textBlocked || !text.trim() || voiceMode === "listening"}
+        >
+          Send
+        </button>
+        <button
+          type="button"
+          className={`home-mic-fab ${voiceMode === "listening" ? "is-hot" : ""} ${liveFeel ? "is-live" : ""}`}
+          aria-label={micLabel}
+          title={
+            insecureHud
+              ? "Mic needs HTTPS — use Send for now"
+              : useLive
+                ? call.unavailable || "Live voice"
+                : "Talk to west"
+          }
+          disabled={micBusy || !!call.occupied || (useLive && !!call.unavailable) || insecureHud}
+          onClick={() => void mic()}
+        >
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18">
+            <path
+              fill="currentColor"
+              d="M12 14a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v5a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.93V21h2v-3.07A7 7 0 0 0 19 11h-2z"
+            />
+          </svg>
+        </button>
+      </form>
+      {statusText && (
+        <p className={`home-chat-status ${statusIsHint ? "home-chat-hint" : ""}`} role="status">
+          {statusText}
+        </p>
+      )}
+    </div>
+  );
+});
+
+const TodayTop5 = memo(function TodayTop5({
+  items,
+  pulledAt,
+  source,
+  model,
+  vaultWritten,
+  error,
+  needsCreds,
+  onRefresh,
+}: {
+  items: TodayPriority[];
+  pulledAt: string;
+  source: string;
+  model?: string;
+  vaultWritten: boolean;
+  error: string | null;
+  needsCreds?: string | null;
+  onRefresh: () => void;
+}) {
+  const tick = [
+    source || "rules",
+    model ? model.split(":")[0] : null,
+    vaultWritten ? "vault↔" : null,
+    pulledAt ? fmtClock12(new Date(pulledAt)) : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <section data-panel="today-top5" className="sheet-list today-top5">
+      <div className="sheet-heading">
+        <h2 className="sheet-title">Today</h2>
+        <span className="sheet-tick">{tick || "Top 5"}</span>
+      </div>
+      {needsCreds && <p className="deck-hint" role="status">{needsCreds}</p>}
+      {error && !items.length && <p className="deck-hint">{error}</p>}
+      {!error && !items.length && <p className="deck-hint">Warming Top 5…</p>}
+      <ol className="today-list">
+        {items.map((it) => (
+          <li className="today-row" key={`${it.rank}-${it.title.slice(0, 24)}`}>
+            <span className="today-rank" aria-hidden="true">{it.rank}</span>
+            <div className="today-body">
+              <span className="today-title">{it.title}</span>
+              <span className="today-meta">
+                {[it.when, it.why, it.source].filter(Boolean).join(" · ")}
+              </span>
+            </div>
+          </li>
+        ))}
+      </ol>
+      <button type="button" className="today-refresh" onClick={onRefresh}>
+        Refresh
+      </button>
+    </section>
+  );
+});
+
+const FeedPanel = memo(function FeedPanel({
+  title,
+  tick,
+  panel,
+  items,
+  empty,
+}: {
+  title: string;
+  tick: string;
+  panel: string;
+  items: FeedItem[];
+  empty?: string;
+}) {
+  return (
+    <section data-panel={panel} className="sheet-list boot-stagger" style={{ animationDelay: "0.16s" }}>
+      <SectionTitle title={title} tick={tick} />
+      {!items.length && <p className="deck-hint">{empty || "Nothing here"}</p>}
+      {items.map((it) => (
+        <div className={`sheet-row ${urgencyClass(it.urgency)}`} key={it.id}>
+          <span className="feed-label">{it.label}</span>
+          {(it.when || it.detail) && (
+            <span className="feed-meta">{[it.when, it.detail].filter(Boolean).join(" · ")}</span>
+          )}
+        </div>
+      ))}
     </section>
   );
 });
@@ -314,10 +947,11 @@ function CommandDeck({
         const task=await launchInstalledSkill(spec,args.request,selection,undefined,preferences.data.installedProviders);
         openWork([task.id]);setQueueError('');setCooldown(c=>({...c,[skill]:false}));return;
       }
+      const selection = { provider, model: provider === "codex" ? "astra" : "sonnet" };
       const res = await fetch("/api/queue", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ skill, args }),
+        body: JSON.stringify({ skill, args, selection }),
       });
       if(!res.ok) { const result=await res.json();throw new Error(result.error||"Could not queue this workflow."); }
       const task=await res.json();openWork();setQueueError("");onQueued(skill, true,task.id);
@@ -329,7 +963,7 @@ function CommandDeck({
   };
 
   return (
-    <section className={`block boot-stagger ${hot ? "voice-hot" : ""}`} style={{ animationDelay: "0.26s" }}>
+    <section data-panel="deck" className={`block boot-stagger ${hot ? "voice-hot" : ""}`} style={{ animationDelay: "0.26s" }}>
       <SectionTitle
         title="Skills"
         tick="QUICK ACCESS"
@@ -392,7 +1026,7 @@ const AudioIO = memo(function AudioIO({ mode, voiceMode, call, message, provider
   useEffect(()=>voicePrefs.subscribe(setSound),[]);
   const saveSound=(changes:Partial<VoicePrefs>,sample=false)=>{setSoundError('');void voicePrefs.save(changes).then(()=>{if(sample)voice.sample()}).catch(e=>setSoundError(String(e?.message||e)))};
   return (
-    <section className="block boot-stagger" style={{ animationDelay: "0.42s" }}>
+    <section data-panel="voice" className="block boot-stagger" style={{ animationDelay: "0.42s" }}>
       <div className="voice-card-heading">
         <SectionTitle title="Voice" tick={voiceState.toUpperCase()} />
         <details className="voice-conversation-controls" onKeyDown={event=>{if(event.key==='Escape'){event.currentTarget.open=false;event.currentTarget.querySelector('summary')?.focus();event.stopPropagation()}}}>
@@ -452,10 +1086,11 @@ const Priorities = memo(function Priorities({
   const veryStale = ageDays > 2;
   return (
     <section
+      data-panel="today"
       className={`block boot-stagger ${!d || d.isToday ? "" : "note-stale"} ${hot ? "voice-hot" : ""}`}
       style={{ animationDelay: "0.18s" }}
     >
-      <SectionTitle title="Directives" tick="TOP.3" />
+      <SectionTitle title="Today" tick="TOP.3" />
       {d ? (
         <>
           {!d.isToday && (
@@ -504,7 +1139,7 @@ const Documents = memo(function Documents({
   }
   if (docs.length === 0) return null;
   return (
-    <section className={`block boot-stagger ${hot ? "voice-hot" : ""}`} style={{ animationDelay: "0.26s" }}>
+    <section data-panel="docs" className={`block boot-stagger ${hot ? "voice-hot" : ""}`} style={{ animationDelay: "0.26s" }}>
       <SectionTitle title="Documents" tick="INBOX.TRAIL" />
       {docs.map((doc) => (
         <div className="doc-row" key={doc.path} role="button" onClick={() => onOpen(doc.path)}>
@@ -527,7 +1162,7 @@ const Wire = memo(function Wire({
   const m = state.morning;
   if (!m || m.heads.length === 0) return null;
   return (
-    <section className="block boot-stagger" style={{ animationDelay: "0.5s" }}>
+    <section data-panel="wire" className="block boot-stagger" style={{ animationDelay: "0.5s" }}>
       <SectionTitle title="AI Wire" tick="MORNING.INTEL" />
       {/* top 3 only — the panel sits at the viewport's edge and more cuts off */}
       {m.heads.slice(0, 3).map((h, i) => (
@@ -577,7 +1212,7 @@ const Schedule = memo(function Schedule({ state, hot }: { state: VaultState; hot
               currentIdx >= 0 && i < currentIdx ? "past" : ""
             }`}
           >
-            <span className="t">{s.time}</span>
+            <span className="t">{fmtHHMM12(s.time)}</span>
             <span className="i">{s.item}</span>
             {i === currentIdx && <span className="now-tag">NOW</span>}
           </div>
@@ -698,8 +1333,12 @@ function TopBar({
   return (
     <header className="topbar hud-top boot-stagger" style={{ animationDelay: "0.05s" }}>
       <div className="wordmark">
-        <span className="name">JARVIS<span className="v2-mark"> / V2</span></span>
-        <span className="expansion">Your command center, reimagined</span>
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img className="west-logo" src="/west-logo.png" alt="" width={44} height={44} />
+        <div className="wordmark-text">
+          <span className="name">WEST<span className="v2-mark"> / ULTRON</span></span>
+          <span className="expansion">Command center · Mac mini · second brain</span>
+        </div>
       </div>
       <div className="status-line">
         <span className={`mode-chip mode-${mode}`}>
@@ -714,14 +1353,7 @@ function TopBar({
       </div>
       <div className="clock-wrap">
         <div className="clock" suppressHydrationWarning>
-          {now
-            ? `${String(now.getHours()).padStart(2, "0")}:${String(
-                now.getMinutes()
-              ).padStart(2, "0")}`
-            : "--:--"}
-          <span className="sec" suppressHydrationWarning>
-            {now ? `:${String(now.getSeconds()).padStart(2, "0")}` : ""}
-          </span>
+          {now ? fmtClock12(now) : "--:--"}
         </div>
         <div className="clock-date" suppressHydrationWarning>
           {now
@@ -751,14 +1383,21 @@ const MODE_KEYS: Record<string, CoreMode> = {
 
 export default function HUD() {
   const { state, error, refresh } = useVaultState(1000);
+  const liveHealth = useLiveHealth(15_000);
+  const westFeeds = useWestFeeds(20_000);
+  const todayPriorities = useTodayPriorities(20_000);
+  const [area, setArea] = useState<HudArea>("home");
+  const { shellRef: orbShellRef, pos: orbPos } = useOrbDrag(area === "home");
   const [feed, setFeed] = useState<FeedLine[]>([]);
   const [modeOverride, setModeOverride] = useState<CoreMode | null>(null);
   const [bgMode, setBgMode] = useState<BgMode>("depth");
-  const [provider, setProvider] = useState<"claude" | "codex">("codex");
-  const [visited,setVisited]=useState({codex:true,claude:false});
+  /** Claude is the Home chat/voice driver; Codex remains available via provider switch. */
+  const [provider, setProvider] = useState<"claude" | "codex">("claude");
+  const [visited,setVisited]=useState({codex:true,claude:true});
   useEffect(()=>setVisited(old=>old[provider]?old:{...old,[provider]:true}),[provider]);
   const [selecting, setSelecting] = useState(false);
   const [selectionError, setSelectionError] = useState("");
+  const [claudeDriverError, setClaudeDriverError] = useState("");
   const [paused, setPaused] = useState(false);
   const selectedVoiceModel=(state as (VaultState & {preview?:{model?:string}})|null)?.preview?.model;
   useEffect(() => {
@@ -771,11 +1410,52 @@ export default function HUD() {
     voice.cancelArtifact();
     setSelecting(true); setSelectionError("");
     try {
-      const response = await fetch("/api/settings", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({provider:next})});
+      const response = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: next,
+          model: next === "claude" ? "sonnet" : "astra",
+        }),
+      });
       if (!response.ok) throw new Error("Selection was not saved. Try again.");
-      const chosen=await response.json();setWorkProvider(next,chosen.model);publishProvider(next);setProvider(next);
+      const chosen=await response.json();setWorkProvider(next,chosen.model|| (next==="claude"?"sonnet":"astra"));publishProvider(next);setProvider(next);
+      if (next === "claude") setClaudeDriverError("");
     } catch(e) { setSelectionError("Selection was not saved. Try again.");throw e; }
     finally { setSelecting(false); }
+  };
+  /** Home chat/mic → Claude Code (CLI) Sonnet at medium effort. */
+  const ensureClaudeDriver = async (): Promise<boolean> => {
+    try {
+      if (provider !== "claude") await chooseProvider("claude");
+      // Pin Sonnet for Home worker turns (adapters already pass --effort medium).
+      setWorkProvider("claude", "sonnet");
+      const response = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider: "claude", model: "sonnet" }),
+      });
+      if (!response.ok) throw new Error("Selection was not saved.");
+      const chosen = await response.json().catch(() => ({}));
+      setWorkProvider("claude", chosen.model === "sonnet" ? "sonnet" : "sonnet");
+      setProvider("claude");
+      setClaudeDriverError("");
+      return true;
+    } catch {
+      setClaudeDriverError(
+        "Claude Code unavailable — finish Claude login on the Mac mini (`claude auth`), then try again."
+      );
+      return false;
+    }
+  };
+  const ensureCodexDriver = async (): Promise<boolean> => {
+    if (provider === "codex") return true;
+    try {
+      await chooseProvider("codex");
+      return true;
+    } catch {
+      return false;
+    }
   };
   const [voiceSpeaking, setVoiceSpeaking] = useState(false);
   const work=useAgentWork();
@@ -1135,15 +1815,36 @@ export default function HUD() {
   const mode = modeOverride ?? (liveCall.state==='speaking'?'speaking':liveCall.state==='listening'?'listening':liveCall.state==='connecting'?'working':autoMode);
 
   return (
-    <main className={`stage v2-stage provider-${provider}`} data-provider={provider} data-mode={mode} data-motion={paused?'paused':'running'} data-live-state={liveMode?liveCall.state:undefined}>
+    <main className={`stage v2-stage ultron provider-${provider}`} data-provider={provider} data-mode={mode} data-motion={paused?'paused':'running'} data-live-state={liveMode?liveCall.state:undefined} data-threat={westFeeds.threat.level} data-area={area}>
       <div hidden={provider!=='codex'} className="provider-stars"><StarField /></div>
-      <div hidden={provider!=='codex'} className="core-transition provider-art">{visited.codex&&<GalaxyCore mode={mode} getLevel={voice.getLevel} paused={paused||provider!=='codex'} variant="tight" />}</div>
-      <div hidden={provider!=='claude'} className="core-transition provider-art">{(visited.claude||provider==='claude')&&<GraphCore mode={mode} bgMode={bgMode} getLevel={voice.getLevel} paused={paused||provider!=='claude'} />}</div>
+      <UltronField active={area === "home" && !paused} />
+      <div
+        ref={orbShellRef}
+        className={`orb-drag-shell ${area === "home" ? "is-home" : ""}`}
+        style={
+          area === "home"
+            ? ({ ["--orb-x"]: `${orbPos.x}px`, ["--orb-y"]: `${orbPos.y}px` } as CSSProperties)
+            : undefined
+        }
+        aria-hidden={area !== "home"}
+      >
+        {/* Ultron plasma orb stays on Home for both drivers; Claude answers chat/voice. */}
+        <div className="core-transition provider-art">
+          <GalaxyCore
+            mode={mode}
+            getLevel={voice.getLevel}
+            paused={paused || area !== "home"}
+            variant="tight"
+            threat={westFeeds.threat.level}
+          />
+        </div>
+        <div className={`threat-ring threat-${westFeeds.threat.level}`} aria-hidden="true" />
+      </div>
       <nav className="provider-switch" aria-label="Agent provider">
         <button aria-pressed={provider === "claude"} disabled={selecting} onClick={() => void chooseProvider("claude").catch(()=>{})}><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v20M2 12h20M5 5l14 14M5 19 19 5M8 2l8 20M2 8l20 8M2 16l20-8M8 22l8-20" /></svg>Claude Code</button>
         <button aria-pressed={provider === "codex"} disabled={selecting} onClick={() => void chooseProvider("codex").catch(()=>{})}><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18" /></svg>Codex</button>
       </nav>
-      <div className="preview-banner">V2 <span>·</span> Connected vault <span>·</span> Shared agent terminals</div>
+      <div className="preview-banner">WEST ULTRON <span>·</span> Mac mini command <span>·</span> {westFeeds.threat.label}</div>
       {selectionError && <div role="alert" className="selection-error">{selectionError}</div>}
 
       <div className="scrim scrim-l" aria-hidden="true" />
@@ -1153,9 +1854,132 @@ export default function HUD() {
 
       <div className="hud">
         <TopBar state={state} online={!error} mode={mode} />
+        {(!state || error) && !liveHealth.error && !westFeeds.error && (
+          <div className={`hud-status ${error ? "err" : ""}`} role="status" aria-live="polite">
+            {!state ? (error ? "West offline — retrying" : "Loading West") : "Connection lost — last known data"}
+          </div>
+        )}
+        <SoftReconnect
+          offline={!!liveHealth.error || !!westFeeds.error || (!!error && !!state)}
+          detail={liveHealth.error || westFeeds.error || (error ? "West offline" : null)}
+          onRetry={() => {
+            liveHealth.refresh();
+            westFeeds.refresh();
+            todayPriorities.refresh();
+            void dashboardStore.refresh();
+          }}
+        />
 
-        <div className="hud-left">
-          {state && <Vitals state={state} hot={hotPanels.includes("vitals")} provider={provider} />}
+        {/* HOME — orb + compact Claude chat/mic (no cards). */}
+        <div className="hud-pane hud-home" role="tabpanel" hidden={area !== "home"}>
+          <div className="hud-center hud-center-orb">
+            <LiveAge pulledAt={liveHealth.pulledAt || westFeeds.pulledAt || todayPriorities.pulledAt} live={liveHealth.live} stale={liveHealth.stale} />
+            {callouts.map((c) => {
+              const isTask = c.kind === "task";
+              const elapsed =
+                isTask && c.startedAt ? Math.max(0, Math.floor((Date.now() - c.startedAt) / 1000)) : 0;
+              const overdue = c.etaS != null && elapsed >= c.etaS;
+              const pct = isTask && c.etaS && !overdue ? Math.min(95, (elapsed / c.etaS) * 100) : null;
+              return (
+                <div key={c.id} className={`callout slot-${c.slot}`}>
+                  <i className="br br-a" aria-hidden="true" />
+                  <i className="br br-b" aria-hidden="true" />
+                  <div
+                    className={`callout-box${isTask ? ` task ${c.phase === "queued" ? "working" : c.phase ?? ""}${c.taskId ? " linked" : ""}${c.attention ? " attention" : ""}` : ""}`}
+                    title={c.detail}
+                    {...(isTask && c.taskId && {
+                      role: "button",
+                      tabIndex: 0,
+                      onKeyDown: (event: React.KeyboardEvent) => {if(event.target===event.currentTarget&&(event.key==="Enter"||event.key===" ")){event.preventDefault();openWork([c.taskId!],true)}},
+                      onClick: () => openWork([c.taskId!],true),
+                    })}
+                    {...(!isTask && {
+                      role: "button",
+                      tabIndex: 0,
+                      onKeyDown: (event: React.KeyboardEvent) => {if(event.target===event.currentTarget&&(event.key==="Enter"||event.key===" ")){event.preventDefault();c.kind==="link"?window.open(c.target,"_blank","noopener"):void openReport(c.target,c.liveReport)}},
+                      onClick: () =>
+                        c.kind === "link"
+                          ? window.open(c.target, "_blank", "noopener")
+                          : void openReport(c.target,c.liveReport),
+                    })}
+                  >
+                    <span className="callout-dot" />
+                    <span className="callout-text">
+                      <span className="callout-label">{c.label}</span>
+                      {isTask ? (
+                        <span className="task-meta">
+                          <span className={`task-bar${pct === null && isPendingCallout(c) ? " indet" : ""}`}>
+                            <i
+                              style={
+                                !isPendingCallout(c)
+                                  ? { width: "100%" }
+                                  : pct !== null
+                                    ? { width: `${pct}%` }
+                                    : undefined
+                              }
+                            />
+                          </span>
+                          <span className="task-time">
+                            {c.phase === "queued" ? "queued" : c.phase === "working"
+                              ? `${fmtClock(elapsed)} · ${c.note ?? "working"}`
+                              : c.phase === "failed"
+                                ? `failed · ${fmtClock(elapsed)}`
+                                : c.note ?? `complete · ${fmtClock(elapsed)}`}
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="callout-file">
+                          {c.kind === "link"
+                            ? c.target.replace(/^https?:\/\/(www\.)?/, "").split("/")[0] + " ↗"
+                            : c.target.split("/").pop()}
+                        </span>
+                      )}
+                    </span>
+                    <button
+                      className="callout-x"
+                      aria-label="dismiss"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setCallouts((cur) => cur.filter((x) => x.id !== c.id));
+                      }}
+                    >
+                      ×
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+            {callouts.length > 1 && (
+              <button className="callout-clear" onClick={() => setCallouts([])}>
+                clear all ×{callouts.length}
+              </button>
+            )}
+          </div>
+          <HomeChatDock
+            mode={mode}
+            voiceMode={voiceMode}
+            call={liveCall}
+            message={voiceMessage}
+            driverError={claudeDriverError}
+            ensuring={selecting}
+            onEnsureClaude={ensureClaudeDriver}
+          />
+        </div>
+
+        {/* TODAY — Top 5 sheet + schedule list (no stacked cards). */}
+        <div className="hud-pane hud-area hud-sheet" role="tabpanel" hidden={area !== "today"}>
+          <TodayTop5
+            items={todayPriorities.items}
+            pulledAt={todayPriorities.pulledAt}
+            source={todayPriorities.source}
+            model={todayPriorities.model}
+            vaultWritten={todayPriorities.vaultWritten}
+            error={todayPriorities.error}
+            needsCreds={todayPriorities.needsCreds}
+            onRefresh={todayPriorities.refresh}
+          />
+          <FeedPanel title="Schedule" tick="TODAY" panel="calendar" items={westFeeds.calendar} empty="No schedule — run Plan Today" />
+          <FeedPanel title="Canvas" tick="ICS" panel="canvas" items={westFeeds.canvas} empty="Canvas Daily.md missing" />
           {state && (
             <Priorities
               state={state}
@@ -1163,124 +1987,60 @@ export default function HUD() {
               onToggle={toggleDirective}
             />
           )}
-          {state && (
-            <Documents state={state} hot={hotPanels.includes("documents")} onOpen={openReport} />
-          )}
         </div>
 
-        <div className="hud-center">
-          {callouts.map((c) => {
-            const isTask = c.kind === "task";
-            const elapsed =
-              isTask && c.startedAt ? Math.max(0, Math.floor((Date.now() - c.startedAt) / 1000)) : 0;
-            // ETA is silent: bar fills toward the median (capped at 95 — never
-            // claim done before the run lands), and once elapsed passes it the
-            // bar degrades to the indeterminate sweep instead of parking at a
-            // number it promised. Text never states the estimate.
-            const overdue = c.etaS != null && elapsed >= c.etaS;
-            const pct = isTask && c.etaS && !overdue ? Math.min(95, (elapsed / c.etaS) * 100) : null;
-            return (
-              <div key={c.id} className={`callout slot-${c.slot}`}>
-                <i className="br br-a" aria-hidden="true" />
-                <i className="br br-b" aria-hidden="true" />
-                <div
-                  className={`callout-box${isTask ? ` task ${c.phase === "queued" ? "working" : c.phase ?? ""}${c.taskId ? " linked" : ""}${c.attention ? " attention" : ""}` : ""}`}
-                  title={c.detail}
-                  {...(isTask && c.taskId && {
-                    // The card is the way to its conversation: open the terminals on it.
-                    role: "button",
-                    tabIndex: 0,
-                    onKeyDown: (event: React.KeyboardEvent) => {if(event.target===event.currentTarget&&(event.key==="Enter"||event.key===" ")){event.preventDefault();openWork([c.taskId!],true)}},
-                    onClick: () => openWork([c.taskId!],true),
-                  })}
-                  {...(!isTask && {
-                    role: "button",
-                    tabIndex: 0,
-                    onKeyDown: (event: React.KeyboardEvent) => {if(event.target===event.currentTarget&&(event.key==="Enter"||event.key===" ")){event.preventDefault();c.kind==="link"?window.open(c.target,"_blank","noopener"):void openReport(c.target,c.liveReport)}},
-                    onClick: () =>
-                      c.kind === "link"
-                        ? window.open(c.target, "_blank", "noopener")
-                        : void openReport(c.target,c.liveReport),
-                  })}
-                >
-                  <span className="callout-dot" />
-                  <span className="callout-text">
-                    <span className="callout-label">{c.label}</span>
-                    {isTask ? (
-                      <span className="task-meta">
-                        <span className={`task-bar${pct === null && isPendingCallout(c) ? " indet" : ""}`}>
-                          <i
-                            style={
-                              !isPendingCallout(c)
-                                ? { width: "100%" }
-                                : pct !== null
-                                  ? { width: `${pct}%` }
-                                  : undefined
-                            }
-                          />
-                        </span>
-                        <span className="task-time">
-                          {c.phase === "queued" ? "queued" : c.phase === "working"
-                            ? `${fmtClock(elapsed)} · ${c.note ?? "working"}`
-                            : c.phase === "failed"
-                              ? `failed · ${fmtClock(elapsed)}`
-                              : c.note ?? `complete · ${fmtClock(elapsed)}`}
-                        </span>
-                      </span>
-                    ) : (
-                      <span className="callout-file">
-                        {c.kind === "link"
-                          ? c.target.replace(/^https?:\/\/(www\.)?/, "").split("/")[0] + " ↗"
-                          : c.target.split("/").pop()}
-                      </span>
-                    )}
-                  </span>
-                  <button
-                    className="callout-x"
-                    aria-label="dismiss"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setCallouts((cur) => cur.filter((x) => x.id !== c.id));
-                    }}
-                  >
-                    ×
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-          {callouts.length > 1 && (
-            <button className="callout-clear" onClick={() => setCallouts([])}>
-              clear all ×{callouts.length}
-            </button>
+        {/* HEALTH */}
+        <div className="hud-pane hud-area hud-sheet" role="tabpanel" hidden={area !== "health"}>
+          <HomeGlance state={state} live={liveHealth} />
+          <LiveAge pulledAt={liveHealth.pulledAt || westFeeds.pulledAt} live={liveHealth.live} stale={liveHealth.stale} />
+          {!!liveHealth.risks?.length && (
+            <section data-panel="body-risks" className="sheet-list body-risks">
+              <SectionTitle title="Body risks" tick={liveHealth.live ? "NS · TRIO · WHOOP" : "OFFLINE"} />
+              {liveHealth.risks.map((r, i) => (
+                <div className="sheet-row urg-now" key={i}><span className="feed-label">{r}</span></div>
+              ))}
+              {liveHealth.glucoseTrend?.length > 1 && (
+                <div className="spark-row"><Sparkline animated points={liveHealth.glucoseTrend} /></div>
+              )}
+            </section>
           )}
+          {state && <Vitals state={state} hot={hotPanels.includes("vitals")} provider={provider} live={liveHealth} />}
+          {!state && <p className="deck-hint">Health warming…</p>}
         </div>
 
-        <div className="hud-right">
-          <CommandDeck
-            state={state}
+        {/* MONEY — soft list, not boxes */}
+        <div className="hud-pane hud-area hud-sheet" role="tabpanel" hidden={area !== "money"}>
+          <CriticalBankLine rows={westFeeds.banks} />
+          <BanksPanel rows={westFeeds.banks} />
+        </div>
+
+        {/* AI — conversational threads for real agents */}
+        <div className="hud-pane hud-area hud-ai" role="tabpanel" hidden={area !== "ai"}>
+          <AgentChats
             provider={provider}
-            hot={hotPanels.includes("pipeline") || hotPanels.includes("diagnostics")}
-            onQueued={onQueued}
+            voiceMode={voiceMode}
+            call={liveCall}
+            voiceMessage={voiceMessage}
+            ensuring={selecting}
+            onEnsureClaude={ensureClaudeDriver}
+            onEnsureCodex={ensureCodexDriver}
           />
-          <AudioIO mode={mode} voiceMode={voiceMode} call={liveCall} message={voiceMessage} provider={provider} tasks={work.tasks} target={work.target} selectionError={work.selectionError} onTarget={async id=>{setVoiceMessage('');await work.selectVoice(id);voice.syncLiveContext()}} onOpen={()=>work.setOpen(true)} />
-          {state && <details className="dashboard-details"><summary>Schedule <span>{state.daily?.date||'Today'}</span></summary><Schedule state={state} hot={hotPanels.includes("schedule")} /></details>}
-          {state && <Wire state={state} onOpen={openReport} />}
+          <details className="ai-more-tools">
+            <summary>Skills & feeds</summary>
+            <WestSays feeds={westFeeds} />
+            <StrikeBar state={state} provider={provider} onQueued={onQueued} />
+            <CommandDeck
+              state={state}
+              provider={provider}
+              hot={hotPanels.includes("pipeline") || hotPanels.includes("diagnostics")}
+              onQueued={onQueued}
+            />
+            <FeedPanel title="Msgs" tick="INBOX" panel="msgs" items={westFeeds.messages} empty="Queue Inbox Brief" />
+            <button className="transcript-btn in-more" onClick={() => void openTranscript()}>Transcript</button>
+          </details>
         </div>
 
-        <div className="hud-bottom v2-core-caption">
-          <h1>{provider === "codex" ? "CODEX" : "CLAUDE"}</h1>
-          <p>{provider === "codex" ? "Original Jarvis core · Codex mode" : "Original Jarvis core · Claude Code mode"}</p>
-          <div className="state-preview" role="group" aria-label="Preview animation state">
-            {(["idle", "listening", "working", "speaking", "error"] as CoreMode[]).map(value => <button key={value} aria-pressed={mode === value} onClick={() => setModeOverride(value)}>{value}</button>)}
-            <button aria-pressed={modeOverride === null} onClick={() => setModeOverride(null)}>Auto</button>
-          </div>
-          <div className="preview-footnote"><span aria-live="polite">{modeOverride ? "Simulated" : state?.runner?.busy ? "Background worker" : "Ready"} · {mode}</span><button aria-pressed={paused} onClick={() => setPaused(value => !value)}>{paused ? "Resume motion" : "Pause motion"}</button></div>
-        </div>
-
-        <button className="transcript-btn" onClick={() => void openTranscript()}>
-          Transcript
-        </button>
+        <AreaTabs area={area} onChange={setArea} todayCount={todayPriorities.items.length} />
       </div>
 
       <AgentWorkDrawer tasks={work.tasks} activityTasks={work.activityTasks} tasksLoaded={work.loaded} target={work.viewTarget} voiceTarget={work.target} select={work.select} dismissView={work.dismissView} open={work.open} setOpen={work.setOpen} connectionError={work.error} provider={provider} voiceMode={voiceMode} voiceMessage={voiceMessage} vaultRoot={state?.vault_root||''}/>
