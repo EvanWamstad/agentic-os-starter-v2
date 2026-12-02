@@ -613,9 +613,10 @@ body:has(.v2-stage.ultron[data-area="home"]) {
     top: calc(var(--west-safe-top) + 6px);
     right: max(14px, env(safe-area-inset-right, 0px));
     transform: none;
+    z-index: 81;
     flex: 0 0 auto;
     text-align: right;
-    max-width: 26vw;
+    max-width: 42vw;
     display: flex;
     flex-direction: column;
     align-items: flex-end;
@@ -626,10 +627,17 @@ body:has(.v2-stage.ultron[data-area="home"]) {
     margin: 0;
   }
   .v2-stage[data-area="home"] .hud-top .clock {
-    font: 600 12px/1 var(--font-text);
+    /* Clean readable Home time (SF / system UI — not condensed display) */
+    font-family: system-ui, -apple-system, "SF Pro Text", "Segoe UI", sans-serif;
+    font-size: 22px;
+    font-weight: 600;
+    line-height: 1.1;
     letter-spacing: -0.02em;
-    color: #f2f2f7;
-    opacity: 0.95;
+    font-variant-numeric: tabular-nums;
+    font-feature-settings: "tnum" 1;
+    color: #f5f5f7;
+    opacity: 1;
+    -webkit-font-smoothing: antialiased;
   }
   .v2-stage[data-area="home"] .hud-top .clock .sec { display: none; }
   .v2-stage[data-area="home"] .hud-top .clock-date { display: none !important; }

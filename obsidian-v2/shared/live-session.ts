@@ -108,11 +108,13 @@ export class LiveSession {
    if(this.disposed||this.call!==call)return;
    const capable=this.options.media||runtimeOK();
    const insecure=inBrowser()&&window.isSecureContext===false&&!/^(127\.0\.0\.1|localhost)$/i.test(window.location.hostname);
-   const authReason=value?.authorization?.ready===false?String(value.authorization.reason||'Live voice is unavailable.'):null;
-   // Prefer the next step Evan can take: key on mini first, then HTTPS for Cap mic.
+   const wantLive=this.prefs.voiceMode==='live';
+   const authReason=wantLive&&value?.authorization?.ready===false?String(value.authorization.reason||'Live voice is unavailable.'):null;
+   // Cap HTTPS mic path is separate from Live's OpenAI key. Only surface key/WebRTC
+   // blockers when Voice mode is Live — local Whisper still uses getUserMedia.
    const unavailable=authReason?phoneLiveReason(authReason)
     :insecure?'Mic needs HTTPS so this iPhone can use its mic. Type and Send still work.'
-    :!capable?'Live voice needs WebRTC and microphone access in this window.'
+    :wantLive&&!capable?'Live voice needs WebRTC and microphone access in this window.'
     :null;
    this.publish({occupied:!call&&value?.state==='in-progress'?String(value.message):null,unavailable,
     ...(call&&typeof value?.cost?.usd==='number'?{cost:value.cost.usd}:{})});
@@ -120,10 +122,11 @@ export class LiveSession {
   }catch(error){
    if(!this.disposed&&!this.call){
     const insecure=inBrowser()&&window.isSecureContext===false&&!/^(127\.0\.0\.1|localhost)$/i.test(window.location.hostname);
+    const wantLive=this.prefs.voiceMode==='live';
     const detail=error instanceof LiveHttpError?error.message:error instanceof Error?error.message:'';
     this.publish({occupied:null,unavailable:insecure
      ?'Mic needs HTTPS so this iPhone can use its mic. Type and Send still work.'
-     :phoneLiveReason(detail)||'Live voice status is unavailable. Check Tailscale and the Mac mini HUD.'});
+     :wantLive?(phoneLiveReason(detail)||'Live voice status is unavailable. Check Tailscale and the Mac mini HUD.'):null});
    }
   }finally{this.statusBusy=false}
  }
