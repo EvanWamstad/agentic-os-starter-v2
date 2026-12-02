@@ -13,7 +13,7 @@ const EMPTY: WestFeeds = {
   brain: { who: "", scores: [], flag: "", updated: "" },
   threat: { level: "green", score: 0, label: "STABLE · HOLD" },
   westSays: {
-    headline: "Loading West…",
+    headline: "",
     risks: [],
     next: [],
     why: "",
@@ -55,7 +55,12 @@ export function useWestFeeds(intervalMs = 20_000) {
           }));
         } catch (e) {
           if (signal.aborted) return;
-          setError(e instanceof Error ? e.message : "feeds offline");
+          const msg = e instanceof Error ? e.message : "feeds offline";
+          // Ignore boot-abort noise until a successful pull has landed.
+          setError((prev) => {
+            if (/abort|Failed to fetch/i.test(msg)) return prev;
+            return msg;
+          });
         }
       },
     });

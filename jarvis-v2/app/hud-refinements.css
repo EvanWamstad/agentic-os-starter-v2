@@ -1,3 +1,13 @@
+/* Cap chat inputs: real font family (undefined --font-text broke `font:` size → body 11px zoom). */
+:root {
+  --font-text: system-ui, -apple-system, "SF Pro Text", "Segoe UI", sans-serif;
+}
+.v2-stage input,
+.v2-stage textarea {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
 /* Silver remains the hero. Color identifies life + audience signals. */
 .metric-glucose {--metric-accent:#7ed5ed;--spark-delay:-1s;}
 .metric-recovery {--metric-accent:#9be7a6;--spark-delay:-3s;}
@@ -585,8 +595,9 @@ body:has(.v2-stage.ultron[data-area="home"]) {
   }
   .v2-stage[data-area="home"] .hud-top .wordmark {
     position: absolute;
-    /* Sit just below the island/notch — never under it when env() is 0 */
-    top: calc(var(--west-safe-top) + 6px);
+    /* Center in the safe-top band (island flanks). contentInset=never:
+       env() is real on Cap HTTPS; --west-safe-top still floors at 59 when env=0. */
+    top: max(8px, calc((var(--west-safe-top) - 36px) / 2));
     left: max(14px, env(safe-area-inset-left, 0px));
     transform: none;
     flex: 0 0 auto;
@@ -601,10 +612,11 @@ body:has(.v2-stage.ultron[data-area="home"]) {
   .v2-stage[data-area="home"] .hud-top .west-logo {
     width: 36px;
     height: 36px;
-    border-radius: 8px;
-    display: block;
-    opacity: 1;
-    visibility: visible;
+    border-radius: 9px;
+    display: block !important;
+    opacity: 1 !important;
+    visibility: visible !important;
+    object-fit: cover;
   }
   .v2-stage[data-area="home"] .hud-top .wordmark-text,
   .v2-stage[data-area="home"] .hud-top .status-line {
@@ -612,13 +624,14 @@ body:has(.v2-stage.ultron[data-area="home"]) {
   }
   .v2-stage[data-area="home"] .hud-top .clock-wrap {
     position: absolute;
-    top: calc(var(--west-safe-top) + 6px);
+    /* Match logo vertical center in the same island band */
+    top: max(8px, calc((var(--west-safe-top) - 28px) / 2));
     right: max(14px, env(safe-area-inset-right, 0px));
     transform: none;
     z-index: 81;
     flex: 0 0 auto;
     text-align: right;
-    max-width: 42vw;
+    max-width: 48vw;
     display: flex;
     flex-direction: column;
     align-items: flex-end;
@@ -629,20 +642,31 @@ body:has(.v2-stage.ultron[data-area="home"]) {
     margin: 0;
   }
   .v2-stage[data-area="home"] .hud-top .clock {
-    /* Clean readable Home time (SF / system UI — not condensed display) */
+    /* Larger clean Home time (SF / system UI — not condensed display) */
     font-family: system-ui, -apple-system, "SF Pro Text", "Segoe UI", sans-serif;
-    font-size: 22px;
+    font-size: 28px;
     font-weight: 600;
-    line-height: 1.1;
-    letter-spacing: -0.02em;
+    line-height: 1.05;
+    letter-spacing: -0.03em;
     font-variant-numeric: tabular-nums;
     font-feature-settings: "tnum" 1;
     color: #f5f5f7;
     opacity: 1;
+    filter: none;
+    transform: none;
     -webkit-font-smoothing: antialiased;
   }
   .v2-stage[data-area="home"] .hud-top .clock .sec { display: none; }
   .v2-stage[data-area="home"] .hud-top .clock-date { display: none !important; }
+  /* iOS focus-zoom: chat inputs ≥16px (Cap WKWebView) */
+  .v2-stage input,
+  .v2-stage textarea {
+    font-size: 16px;
+  }
+  .v2-stage .home-chat-line input,
+  .v2-stage .ai-composer input {
+    font-size: 17px;
+  }
   .v2-stage[data-area="home"] .home-chat-dock {
     flex: none;
     position: relative;
@@ -695,7 +719,20 @@ body:has(.v2-stage.ultron[data-area="home"]) {
   .v2-stage .hud-top .wordmark .v2-mark { display:none; }
   .west-logo { width:40px; height:40px; }
   /* 12h clock: slightly roomier for AM/PM */
-  .v2-stage .clock { font-size:22px; letter-spacing:.02em; }
+  /* Clean readable clock on every phone tab (not only Home) */
+  .v2-stage .clock {
+    font-family: system-ui, -apple-system, "SF Pro Text", "Segoe UI", sans-serif;
+    font-size: 28px;
+    font-weight: 600;
+    line-height: 1.05;
+    letter-spacing: -0.03em;
+    font-variant-numeric: tabular-nums;
+  }
+  .v2-stage .hud-top .west-logo {
+    display: block !important;
+    opacity: 1 !important;
+    visibility: visible !important;
+  }
 }
 
 /* ---- ULTRON: crimson / gunmetal command shell ---- */
@@ -901,7 +938,52 @@ body:has(.v2-stage.ultron[data-area="home"]) {
   padding: 10px 12px;
 }
 
-/* Today Top 5 — ranked list, app hierarchy */
+/* Today Top 3 — chill checkboxes */
+.today-check-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.today-check-list > li {
+  border-bottom: 1px solid #ffffff0a;
+}
+.today-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 4px !important;
+  min-height: 48px;
+  margin: 0;
+  cursor: pointer;
+  font: 600 17px/1.35 var(--font-text) !important;
+  letter-spacing: -0.02em;
+  color: #f2f2f7 !important;
+  text-decoration: none !important;
+}
+.today-check.done {
+  color: #8e8e93 !important;
+}
+.today-check.done .today-check-text {
+  text-decoration: line-through;
+  text-decoration-color: #ff453a66;
+}
+.today-checkbox {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin: 2px 0 0;
+  accent-color: #ff453a;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.today-check-text {
+  flex: 1;
+  min-width: 0;
+}
+.today-check.clickable:active {
+  opacity: 0.85;
+}
+/* Legacy ranked list (unused on Cap Today; keep styles harmlessly) */
 .today-list {
   list-style: none;
   margin: 0;
@@ -977,9 +1059,13 @@ body:has(.v2-stage.ultron[data-area="home"]) {
   border: 0;
   background: transparent;
   color: #f2f2f7;
-  font: 17px/1.25 var(--font-text);
+  /* --font-text is undefined; a broken font: shorthand used to drop size to body 11px → iOS zoom */
+  font-family: system-ui, -apple-system, "SF Pro Text", "Segoe UI", sans-serif;
+  font-size: 17px !important;
+  line-height: 1.25;
   letter-spacing: -0.02em;
   outline: none;
+  transform: translateZ(0);
 }
 .home-chat-line input::placeholder { color: #8e8e93; }
 .home-chat-send {
@@ -1194,8 +1280,10 @@ body:has(.v2-stage.ultron[data-area="home"]) {
   background: #2c2c2e;
   color: #f2f2f7;
   padding: 10px 16px;
-  min-height: 36px;
-  font: 17px/1.25 var(--font-text);
+  min-height: 44px;
+  /* ≥16px avoids iOS WKWebView zoom */
+  font: 16px/1.25 var(--font-text);
+  font-size: 16px;
   letter-spacing: -0.02em;
   outline: none;
 }

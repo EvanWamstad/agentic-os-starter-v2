@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
 import "./globals.css";
 import "./v2.css";
@@ -19,6 +19,15 @@ const mono = localFont({
 export const metadata: Metadata = {
   title: "Jarvis V2 — Galaxy Preview",
   description: "Isolated Jarvis V2 visual preview with Claude and Codex modes",
+};
+
+/** Cap/iOS: no focus-zoom on chat inputs (pair with ≥16px input font). */
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  maximumScale: 1,
+  userScalable: false,
+  viewportFit: "cover",
 };
 
 export default function RootLayout({

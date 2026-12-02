@@ -32,7 +32,6 @@ import ProviderUsage from './ProviderUsage';
 import {useLiveHealth} from '@/lib/liveHealth';
 import {useWestFeeds} from '@/lib/useWestFeeds';
 import {useTodayPriorities} from '@/lib/useTodayPriorities';
-import type {TodayPriority} from '@/lib/todayPriorities';
 import type {FeedItem, BankRow} from '@/lib/westFeeds';
 import {fmtClock12, fmtHHMM12} from '@/lib/time12';
 import {useOrbDrag} from '@/lib/useOrbDrag';
@@ -64,7 +63,8 @@ function useVaultState(_intervalMs = 1000) {
 }
 
 function useClock() {
-  const [now, setNow] = useState<Date | null>(null);
+  // Seed immediately so Cap Home never flashes "--:--" / empty clock.
+  const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     setNow(new Date());
     const id = setInterval(() => setNow(new Date()), 1000);
@@ -681,8 +681,8 @@ const AreaTabs = memo(function AreaTabs({
           onClick={() => onChange(t.id)}
         >
           <span className="area-tab-label">{t.label}</span>
-          {t.id === "today" && todayCount === 5 && (
-            <span className="area-tab-badge" aria-hidden="true">5</span>
+          {t.id === "today" && todayCount === 3 && (
+            <span className="area-tab-badge" aria-hidden="true">3</span>
           )}
         </button>
       ))}
@@ -710,8 +710,15 @@ const HomeChatDock = memo(function HomeChatDock({
 }) {
   const [text, setText] = useState("");
   const [micHint, setMicHint] = useState("");
-  const [sound] = useState(() => voicePrefs.getSnapshot());
-  const useLive = sound.prefs.voiceMode === "live";
+  // Cap free voice = local Whisper/Kokoro on Mini — never OpenAI Live.
+  const [sound, setSound] = useState(() => voicePrefs.getSnapshot());
+  useEffect(() => voicePrefs.subscribe(setSound), []);
+  // Cap free path: pin local Whisper/Kokoro once (never OpenAI Live).
+  useEffect(() => {
+    if (sound.prefs.voiceMode === "live") {
+      void voicePrefs.save({ voiceMode: "local" }).catch(() => {});
+    }
+  }, [sound.prefs.voiceMode]);
   const textBlocked = !!call.occupied || call.state === "connecting" || ensuring;
   const micBusy = voiceMode === "working" || ensuring;
   const liveFeel = mode === "listening" || mode === "working" || mode === "speaking";
@@ -722,10 +729,17 @@ const HomeChatDock = memo(function HomeChatDock({
 
   const statusText =
     micHint ||
-    call.unavailable ||
     message ||
-    (voiceMode === "working" ? "west is thinking…" : liveFeel ? mode : "");
-  const statusIsHint = !!(micHint || call.unavailable || insecureHud);
+    (voiceMode === "working"
+      ? "west is thinking…"
+      : voiceMode === "listening"
+        ? "Listening… tap mic again to send"
+        : liveFeel
+          ? mode
+            : insecureHud
+            ? "Mic needs HTTPS (Tailscale Serve)"
+            : "Mic · Whisper STT · Kokoro George (British) 0.9×");
+  const statusIsHint = !!(micHint || insecureHud || voiceMode === "idle");
 
   const send = async () => {
     const trimmed = text.trim();
@@ -738,10 +752,7 @@ const HomeChatDock = memo(function HomeChatDock({
   };
 
   const mic = async () => {
-    if (micBusy || !!call.occupied || (useLive && !!call.unavailable)) {
-      if (useLive && call.unavailable) setMicHint(call.unavailable);
-      return;
-    }
+    if (micBusy || !!call.occupied) return;
     if (insecureHud) {
       setMicHint("Mic needs HTTPS so this iPhone can use its mic. Type and Send still work.");
       return;
@@ -750,15 +761,18 @@ const HomeChatDock = memo(function HomeChatDock({
     if (!ok) return;
     try {
       setMicHint("");
+      // Always local OSS path (Whisper STT → worker → Kokoro TTS). No OpenAI Live.
+      if (sound.prefs.voiceMode === "live") {
+        await voicePrefs.save({ voiceMode: "local" }).catch(() => {});
+      }
       await voice.toggle();
     } catch (e) {
       setMicHint(e instanceof Error ? e.message : "Mic failed — type and Send instead.");
     }
   };
 
-  const micLabel = useLive
-    ? liveToggleLabel(call)
-    : voiceMode === "listening"
+  const micLabel =
+    voiceMode === "listening"
       ? "Send recording"
       : voiceMode === "working"
         ? "…"
@@ -783,6 +797,8 @@ const HomeChatDock = memo(function HomeChatDock({
           maxLength={4000}
           disabled={textBlocked}
           onChange={(e) => setText(e.target.value)}
+          /* Cap/iOS: inline ≥16px beats body 11px + broken font shorthand (focus zoom) */
+          style={{ fontSize: 17, lineHeight: 1.25, fontFamily: 'system-ui, -apple-system, "SF Pro Text", sans-serif' }}
         />
         <button
           type="submit"
@@ -798,11 +814,9 @@ const HomeChatDock = memo(function HomeChatDock({
           title={
             insecureHud
               ? "Mic needs HTTPS — use Send for now"
-              : useLive
-                ? call.unavailable || "Live voice"
-                : "Talk to west"
+              : "Talk to west (Whisper + Kokoro on Mini)"
           }
-          disabled={micBusy || !!call.occupied || (useLive && !!call.unavailable) || insecureHud}
+          disabled={micBusy || !!call.occupied || insecureHud}
           onClick={() => void mic()}
         >
           <svg aria-hidden="true" viewBox="0 0 24 24" width="18" height="18">
@@ -819,62 +833,6 @@ const HomeChatDock = memo(function HomeChatDock({
         </p>
       )}
     </div>
-  );
-});
-
-const TodayTop5 = memo(function TodayTop5({
-  items,
-  pulledAt,
-  source,
-  model,
-  vaultWritten,
-  error,
-  needsCreds,
-  onRefresh,
-}: {
-  items: TodayPriority[];
-  pulledAt: string;
-  source: string;
-  model?: string;
-  vaultWritten: boolean;
-  error: string | null;
-  needsCreds?: string | null;
-  onRefresh: () => void;
-}) {
-  const tick = [
-    source || "rules",
-    model ? model.split(":")[0] : null,
-    vaultWritten ? "vault↔" : null,
-    pulledAt ? fmtClock12(new Date(pulledAt)) : null,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  return (
-    <section data-panel="today-top5" className="sheet-list today-top5">
-      <div className="sheet-heading">
-        <h2 className="sheet-title">Today</h2>
-        <span className="sheet-tick">{tick || "Top 5"}</span>
-      </div>
-      {needsCreds && <p className="deck-hint" role="status">{needsCreds}</p>}
-      {error && !items.length && <p className="deck-hint">{error}</p>}
-      {!error && !items.length && <p className="deck-hint">Warming Top 5…</p>}
-      <ol className="today-list">
-        {items.map((it) => (
-          <li className="today-row" key={`${it.rank}-${it.title.slice(0, 24)}`}>
-            <span className="today-rank" aria-hidden="true">{it.rank}</span>
-            <div className="today-body">
-              <span className="today-title">{it.title}</span>
-              <span className="today-meta">
-                {[it.when, it.why, it.source].filter(Boolean).join(" · ")}
-              </span>
-            </div>
-          </li>
-        ))}
-      </ol>
-      <button type="button" className="today-refresh" onClick={onRefresh}>
-        Refresh
-      </button>
-    </section>
   );
 });
 
@@ -1087,10 +1045,12 @@ const Priorities = memo(function Priorities({
   return (
     <section
       data-panel="today"
-      className={`block boot-stagger ${!d || d.isToday ? "" : "note-stale"} ${hot ? "voice-hot" : ""}`}
-      style={{ animationDelay: "0.18s" }}
+      className={`sheet-list today-top3 ${!d || d.isToday ? "" : "note-stale"} ${hot ? "voice-hot" : ""}`}
     >
-      <SectionTitle title="Today" tick="TOP.3" />
+      <div className="sheet-heading">
+        <h2 className="sheet-title">Today</h2>
+        <span className="sheet-tick">{d?.isToday ? "Top 3" : d ? `carried · ${d.date}` : "Top 3"}</span>
+      </div>
       {d ? (
         <>
           {!d.isToday && (
@@ -1098,22 +1058,29 @@ const Priorities = memo(function Priorities({
               ⚠ note is {ageDays}d old — run /today
             </div>
           )}
-          {d.top3.map((p, i) => (
-            <div
-              className={`prio ${p.done ? "done" : ""} ${d.isToday ? "clickable" : ""}`}
-              key={i}
-              role={d.isToday ? "button" : undefined}
-              title={d.isToday ? (p.done ? "mark open" : "mark done") : undefined}
-              onClick={d.isToday ? () => onToggle(i, !p.done) : undefined}
-            >
-              <span className="box">{p.done ? "■" : "□"}</span>
-              <span>{p.text}</span>
-            </div>
-          ))}
-          <div className="prio-date">{d.isToday ? "today" : `carried · ${d.date}`}</div>
+          <ul className="today-check-list">
+            {d.top3.map((p, i) => (
+              <li key={i}>
+                <label
+                  className={`prio today-check ${p.done ? "done" : ""} ${d.isToday ? "clickable" : ""}`}
+                  title={d.isToday ? (p.done ? "mark open" : "mark done") : undefined}
+                >
+                  <input
+                    type="checkbox"
+                    className="today-checkbox"
+                    checked={!!p.done}
+                    disabled={!d.isToday}
+                    onChange={() => onToggle(i, !p.done)}
+                    aria-label={p.text}
+                  />
+                  <span className="today-check-text">{p.text}</span>
+                </label>
+              </li>
+            ))}
+          </ul>
         </>
       ) : (
-        <div className="prio dim">no daily note found</div>
+        <p className="deck-hint">no daily note found</p>
       )}
     </section>
   );
@@ -1331,10 +1298,11 @@ function TopBar({
   const now = useClock();
   const r = state?.runner;
   return (
-    <header className="topbar hud-top boot-stagger" style={{ animationDelay: "0.05s" }}>
+    // No boot-stagger — logo/clock must stay stable (no Loading-flash remount fade).
+    <header className="topbar hud-top">
       <div className="wordmark">
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img className="west-logo" src="/west-logo.png" alt="" width={44} height={44} />
+        <img className="west-logo" src="/west-logo.png" alt="west" width={44} height={44} decoding="async" />
         <div className="wordmark-text">
           <span className="name">WEST<span className="v2-mark"> / ULTRON</span></span>
           <span className="expansion">Command center · Mac mini · second brain</span>
@@ -1353,16 +1321,14 @@ function TopBar({
       </div>
       <div className="clock-wrap">
         <div className="clock" suppressHydrationWarning>
-          {now ? fmtClock12(now) : "--:--"}
+          {fmtClock12(now)}
         </div>
         <div className="clock-date" suppressHydrationWarning>
-          {now
-            ? `${["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"][now.getDay()]} · ${
-                ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"][
-                  now.getMonth()
-                ]
-              } ${now.getDate()}`
-            : ""}
+          {`${["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"][now.getDay()]} · ${
+            ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"][
+              now.getMonth()
+            ]
+          } ${now.getDate()}`}
         </div>
       </div>
     </header>
@@ -1854,13 +1820,19 @@ export default function HUD() {
 
       <div className="hud">
         <TopBar state={state} online={!error} mode={mode} />
-        {(!state || error) && !liveHealth.error && !westFeeds.error && (
-          <div className={`hud-status ${error ? "err" : ""}`} role="status" aria-live="polite">
-            {!state ? (error ? "West offline — retrying" : "Loading West") : "Connection lost — last known data"}
+        {/* SoftReconnect covers transient offline — never flash "Loading West" after first paint. */}
+        {error && !!state && !liveHealth.error && !westFeeds.error && (
+          <div className="hud-status err" role="status" aria-live="polite">
+            Connection lost — last known data
           </div>
         )}
         <SoftReconnect
-          offline={!!liveHealth.error || !!westFeeds.error || (!!error && !!state)}
+          // Only after we once had data — avoids boot abort / slow NS flicker ("Failed to fetch").
+          offline={
+            (!!liveHealth.error && !!liveHealth.pulledAt) ||
+            (!!westFeeds.error && !!westFeeds.pulledAt) ||
+            (!!error && !!state)
+          }
           detail={liveHealth.error || westFeeds.error || (error ? "West offline" : null)}
           onRetry={() => {
             liveHealth.refresh();
@@ -1966,27 +1938,25 @@ export default function HUD() {
           />
         </div>
 
-        {/* TODAY — Top 5 sheet + schedule list (no stacked cards). */}
+        {/* TODAY — chill Top 3 checkboxes first; schedule/canvas below. */}
         <div className="hud-pane hud-area hud-sheet" role="tabpanel" hidden={area !== "today"}>
-          <TodayTop5
-            items={todayPriorities.items}
-            pulledAt={todayPriorities.pulledAt}
-            source={todayPriorities.source}
-            model={todayPriorities.model}
-            vaultWritten={todayPriorities.vaultWritten}
-            error={todayPriorities.error}
-            needsCreds={todayPriorities.needsCreds}
-            onRefresh={todayPriorities.refresh}
-          />
-          <FeedPanel title="Schedule" tick="TODAY" panel="calendar" items={westFeeds.calendar} empty="No schedule — run Plan Today" />
-          <FeedPanel title="Canvas" tick="ICS" panel="canvas" items={westFeeds.canvas} empty="Canvas Daily.md missing" />
-          {state && (
+          {state ? (
             <Priorities
               state={state}
               hot={hotPanels.includes("priorities")}
               onToggle={toggleDirective}
             />
+          ) : (
+            <section data-panel="today" className="sheet-list today-top3">
+              <div className="sheet-heading">
+                <h2 className="sheet-title">Today</h2>
+                <span className="sheet-tick">Top 3</span>
+              </div>
+              <p className="deck-hint">Warming priorities…</p>
+            </section>
           )}
+          <FeedPanel title="Schedule" tick="TODAY" panel="calendar" items={westFeeds.calendar} empty="No schedule — run Plan Today" />
+          <FeedPanel title="Canvas" tick="ICS" panel="canvas" items={westFeeds.canvas} empty="Canvas Daily.md missing" />
         </div>
 
         {/* HEALTH */}
@@ -2040,7 +2010,7 @@ export default function HUD() {
           </details>
         </div>
 
-        <AreaTabs area={area} onChange={setArea} todayCount={todayPriorities.items.length} />
+        <AreaTabs area={area} onChange={setArea} todayCount={state?.daily?.top3?.length} />
       </div>
 
       <AgentWorkDrawer tasks={work.tasks} activityTasks={work.activityTasks} tasksLoaded={work.loaded} target={work.viewTarget} voiceTarget={work.target} select={work.select} dismissView={work.dismissView} open={work.open} setOpen={work.setOpen} connectionError={work.error} provider={provider} voiceMode={voiceMode} voiceMessage={voiceMessage} vaultRoot={state?.vault_root||''}/>

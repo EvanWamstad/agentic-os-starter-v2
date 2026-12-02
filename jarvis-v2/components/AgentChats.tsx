@@ -295,6 +295,7 @@ const AgentChats = memo(function AgentChats({
           maxLength={4000}
           disabled={busy || ensuring}
           onChange={(e) => setDraft(e.target.value)}
+          style={{ fontSize: 17, lineHeight: 1.25, fontFamily: 'system-ui, -apple-system, "SF Pro Text", sans-serif' }}
         />
         <button type="submit" disabled={busy || ensuring || !draft.trim()}>
           Send

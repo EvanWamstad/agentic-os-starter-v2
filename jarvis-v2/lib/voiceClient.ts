@@ -66,7 +66,8 @@ export const voice={
  onLiveActivity(fn:(item:LiveActivity)=>void){liveActivity=fn;return()=>{if(liveActivity===fn)liveActivity=()=>{}}},
  onLive(fn:(snapshot:LiveSnapshot)=>void){liveListeners.add(fn);fn(live?.getSnapshot()??initialLive);return()=>{liveListeners.delete(fn)}},
  async startCapture(){await get().start();return get().mode==='listening'},finishCapture(){return get().finish()},
- toggle(){const local=get();return voicePrefs.getSnapshot().prefs.voiceMode==='live'?live?.toggle():local.toggle()},
+ // Cap free path: always local Whisper→Kokoro (never OpenAI Live Realtime).
+ toggle(){const local=get();if(voicePrefs.getSnapshot().prefs.voiceMode==='live'){void voicePrefs.save({voiceMode:'local'}).catch(()=>{});}return local.toggle()},
  sendText(text:string){const local=get(),headers=live?.surfaceHeaders();if(live?.getSnapshot().occupied||live?.isActive()&&!headers)return;return local.sendText(text,headers)},
  syncLiveContext(){live?.pushContext()},
  muteLive(muted:boolean){return live?.setMuted(muted)},
